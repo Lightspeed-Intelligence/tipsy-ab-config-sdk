@@ -29,7 +29,7 @@ bump first, then an SDK tag bump.
     ctx 上已有缓存时原样返回传入的 ctx（第二次给的 trace id 不生效）。
   - `(*Client).AbtestContextFor(ctx, experimentHashID, userAttrs)`：从 ctx 上的缓存取或建。
     "条件相同"按发给服务端的内容判断（与 RPC 用同一套编码规则：`nil` 与空 map 相同，
-    `int` / `int32` / `int64` 值相同即相同，`float32` / `float64` 按转成 64 位后的值比较，不支持的
+    `int` / `int32` / `int64` 值相同即相同，`float32` / `float64` 按转成 64 位后的位模式比较（`0.0` 与 `-0.0` 视为不同），不支持的
     类型丢弃，整数 / 浮点 / 字符串 / 布尔互不相同）。缓存建的上下文保存条件 map 的浅拷贝，
     绑定创建它的 client，实验请求在 `context.WithoutCancel(安装缓存时的 ctx)` 下发出：保留该 ctx
     上的值，不继承它的取消和截止时间，只受 `AbtestTimeout` 限制。ctx 上没有缓存时与

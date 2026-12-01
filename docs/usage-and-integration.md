@@ -391,8 +391,8 @@ String value = client.getConfig(abctx, "my-app", "feature_x", "off");
 - **"条件相同"按发给服务端的内容判断**：每一项按发 RPC 时的规则转成线上的值，转不了的项
   （如 slice / list）丢弃，再按键名比较。于是空条件的各种写法（Go `nil` 与空 map、Python `None`
   与 `{}`、Java `null` 与空 `Map`）相同；整数的不同类型值相同即相同（Go `int` / `int32` /
-  `int64`，Java `Integer` / `Long` / `Short` / `Byte`）；浮点按转成 64 位后的值比较
-  （`float32(0.5)` 与 `float64(0.5)` 相同，`float32(0.1)` 与 `0.1` 不同）；键的顺序无关。
+  `int64`，Java `Integer` / `Long` / `Short` / `Byte`）；浮点按转成 64 位后的位模式比较
+  （`0.0` 与 `-0.0` 视为不同；`float32(0.5)` 与 `float64(0.5)` 相同，`float32(0.1)` 与 `0.1` 不同）；键的顺序无关。
   整数、浮点、字符串、布尔互不相同：`1`、`1.0`、`"1"`、`true` 是四种不同的条件（Python 的
   `True` 与 `1` 也不同）。
 - **条件存副本**：缓存建的上下文保存条件 map 的浅拷贝，调用之后修改自己的 map 不影响它；
