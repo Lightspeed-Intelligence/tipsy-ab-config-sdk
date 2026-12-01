@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **请求内按 uid + 条件复用 `AbtestContext`**。新增 `AbtestContextCache`（`new AbtestContextCache()` /
+  `new AbtestContextCache(traceId)`）和 `TipsyAbConfigClient.abtestContextFor(cache, experimentHashId, attrs)`：
+  同一个缓存里，同一 client、同一 experimentHashId、条件在线上等价的读取拿到同一个 `AbtestContext`，
+  共用它按 namespace 记忆的实验结果（每个 namespace 至多一次 `GetExperimentResult`）。
+  - "条件等价"按发给服务端的内容判断：`null` 与空 `Map` 相同；`Integer` / `Long` / `Short` / `Byte`
+    按 64 位整数比较；`Float` / `Double` 按转成 64 位浮点后的位模式比较；不支持类型的项（发 RPC 时本来
+    就会丢弃）不参与比较；与键的顺序无关。`1`、`1.0`、`"1"`、`true` 两两不同。
+  - 条件不同各建各的 `AbtestContext`、各发各的请求；SDK 不合并条件。
+  - 通过缓存建的 `AbtestContext` 保存条件 map 的浅拷贝，调用方之后修改自己的 map 不影响它；trace id
+    取缓存的（构造时给定，`null` / 空串时生成 UUID）；其余与 `newAbtestContext` 建的完全一样。
+  - `cache` 为 `null` 时每次新建，与 `newAbtestContext(experimentHashId, attrs)` 相同。
+  - 缓存不设上限、不淘汰：按请求或按任务创建，不要挂在长寿命对象上。
+- `AbtestContextHolder.setCache(cache)` / `getCache()`：在当前线程上绑定请求的缓存；`clear()` 同时清掉
+  `AbtestContext` 和缓存。与 `get()` 一样不跨线程传播（FAN-OUT WARNING），fan-out 时显式传递缓存。
+
+### Changed
+
+- `HttpServerSupport.wrap` 为每个请求新建一个 `AbtestContextCache`（trace id 用它解析出的那个），绑定到
+  `AbtestContextHolder.getCache()`；`provider` 正常返回时，它绑定的 `AbtestContext` 改由
+  `abtestContextFor` 从这个缓存取，于是 handler 里以同样的 uid + 条件调用 `abtestContextFor` 拿到的就是它。
+  `provider` 为空、返回 `null` 或抛异常时照旧绑定空 `AbtestContext`，空的不放进缓存。
+  - 行为变化：`wrap` 绑定的 `AbtestContext` 的 `userInfo().attrs()` 由 `provider` 返回的那个 map（的只读视图）
+    变为它的浅拷贝；`provider` 之后修改自己的 map 不再反映到已绑定的 `AbtestContext` 上。读取结果不变。
+
 ### Deprecated
 
 - 共享 proto 将枚举 2、`custom_flat_kv` 与 `params_custom` 标记为 deprecated；保留数值、
