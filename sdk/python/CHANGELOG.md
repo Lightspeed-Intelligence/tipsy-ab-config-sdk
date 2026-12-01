@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **请求内按 uid + 条件复用 `AbtestContext`**。新增 `AbtestContextCache`（请求级缓存）、
+  `abtest_context_cache(*, trace_id=None)`（上下文管理器，`with` / `async with` 都可用，
+  把缓存装到 `ContextVar` 上）和 `Client.abtest_context_for(experiment_hash_id, user_attrs=None)`。
+  装了缓存后，同一 client、同一 uid、条件在线上等价的读取拿到同一个 abctx，共用它按 namespace
+  记忆的实验结果（每个 namespace 至多一次 `GetExperimentResult`）；条件不同各建各的 abctx、各发
+  各的请求，SDK 不合并条件。
+  - "条件等价"按发给服务端的编码判断：`None` 与 `{}` 等价，键的顺序无关，值为不支持类型的键
+    （发请求时本来就丢弃）不参与比较；`True` 与 `1`、`1` 与 `1.0`、`1` 与 `"1"` 互不等价。
+  - 缓存建的 abctx 共用缓存的 `trace_id`（安装时给了就用给的，没给就生成 UUID v4），保存条件的
+    拷贝（之后改调用方自己的 dict 不影响它）。uid 为 `None` 按 `""` 处理。
+  - 已经装了缓存时再装一次沿用已有的缓存（第二次给的 `trace_id` 不生效），退出时也不卸掉它；
+    asyncio 子任务复制上下文，与父任务共用同一个缓存。
+  - 没装缓存时 `abtest_context_for` 每次新建一个 abctx，与 `new_abtest_context` 相同。
+  - 缓存不设上限、不淘汰：按请求或按任务安装，不要装在长寿命的上下文上；从请求里
+    `create_task` 出来、比请求活得久的任务会一直带着请求的缓存，这类任务用全新的上下文或直接用
+    `new_abtest_context`。
+  - `AbtestMiddleware` 对每个请求用解析出的 trace id 自动装缓存（已有则沿用），挂到
+    `abtest_ctx_var` 上的 abctx 从缓存里取，所以处理函数里 `abtest_context_for(uid, attrs)` 用
+    `user_provider` 返回的 uid 和条件拿到的就是它。没有 `user_provider` 或它出错时照旧挂空 abctx，
+    空 abctx 不进缓存。`Client.abtest_scope` 每次新装一个只在块内生效的缓存，遮住外层的缓存，
+    给出的 abctx 就是这个缓存里的那个。两者不使用新 API 时的现有行为不变。
+
 ### Deprecated
 
 - 共享 proto 将枚举 2、`custom_flat_kv` 与 `params_custom` 标记为 deprecated；保留数值、
