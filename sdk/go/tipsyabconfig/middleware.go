@@ -95,16 +95,26 @@ func (mc middlewareConfig) shouldPrefetch(path string) bool {
 
 // Middleware returns a net/http compatible middleware that:
 //
-//  1. Invokes the UserProvider to extract (experimentHashID, attrs). On error, builds an
-//     EmptyAbtestContext.
-//  2. Attaches the AbtestContext to the request ctx. Construction issues NO
+//  1. Resolves the trace id (X-Trace-Id → X-Request-Id → generated UUID) and
+//     installs an AbtestContext cache with it on the request ctx
+//     (WithAbtestContextCacheTraceID; a cache already on the request ctx is
+//     reused as is, together with its trace id).
+//  2. Invokes the UserProvider to extract (experimentHashID, attrs) and takes
+//     the AbtestContext from the cache via AbtestContextFor, so a later
+//     AbtestContextFor(r.Context(), experimentHashID, attrs) in the handler
+//     returns this same AbtestContext. Being cache-built, its experiment RPCs
+//     do not follow the request's cancellation or deadline (only
+//     Config.AbtestTimeout), and UserInfo().Attrs is a shallow copy of the
+//     provider's map. A nil provider or a provider error builds an
+//     EmptyAbtestContext, which is not put into the cache.
+//  3. Attaches the AbtestContext to the request ctx. Construction issues NO
 //     GetExperimentResult RPC; namespaces are fetched lazily on first dynamic
 //     GetConfig.
-//  3. When PrefetchPaths opts this request's exact path in (and the ctx is a
+//  4. When PrefetchPaths opts this request's exact path in (and the ctx is a
 //     real user ctx with a non-empty client defaultNamespace), warms the
 //     default namespace via PrefetchConfigVersionFlatKvForNamespace. Without
 //     PrefetchPaths, no prefetch RPC is ever issued.
-//  4. Calls the next handler.
+//  5. Calls the next handler.
 //
 // The returned middleware is framework-agnostic; gin, echo, chi etc. all
 // have either a native net/http.Handler entry point or a tiny adapter
@@ -115,19 +125,19 @@ func (c *Client) Middleware(provider UserProvider, opts ...MiddlewareOption) fun
 	mc := resolveMiddlewareConfig(opts)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := r.Context()
 			traceID := extractTraceFromRequest(r)
+			ctx := WithAbtestContextCacheTraceID(r.Context(), traceID)
 			var abctx *AbtestContext
 			realUser := false
 			if provider == nil {
 				abctx = c.EmptyAbtestContext()
 			} else {
-				experimentHashID, attrs, err := provider(ctx, r)
+				experimentHashID, attrs, err := provider(r.Context(), r)
 				if err != nil {
 					c.logger.Error("tipsyabconfig: user provider failed; using empty abtest ctx", "err", err, "trace_id", traceID)
 					abctx = c.EmptyAbtestContext()
 				} else {
-					abctx = c.NewAbtestContextWithTraceID(ctx, experimentHashID, attrs, traceID)
+					abctx = c.AbtestContextFor(ctx, experimentHashID, attrs)
 					realUser = true
 				}
 			}
