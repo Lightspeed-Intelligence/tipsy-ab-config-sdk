@@ -1362,10 +1362,13 @@ class Client:
         if cache is None:
             return self.new_abtest_context(experiment_hash_id, user_attrs)
         uid = experiment_hash_id if experiment_hash_id is not None else ""
-        key = (self, uid, _abctx_cache_attrs_key(user_attrs))
+        # Same normalisation as the AbtestContext constructor, so the key is
+        # computed from exactly what the ctx will store.
+        attrs = dict(user_attrs or {})
+        key = (self, uid, _abctx_cache_attrs_key(attrs))
         return cache._get_or_create(
             key,
-            lambda: self.new_abtest_context(uid, user_attrs, trace_id=cache.trace_id),
+            lambda: self.new_abtest_context(uid, attrs, trace_id=cache.trace_id),
         )
 
     @asynccontextmanager

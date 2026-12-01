@@ -140,6 +140,8 @@ _EQUIVALENT = [
     pytest.param(
         {"a": 1}, types.MappingProxyType({"a": 1}), id="dict-vs-mappingproxy"
     ),
+    # Anything the AbtestContext constructor accepts via dict() keys the same.
+    pytest.param({"a": 1}, [("a", 1)], id="dict-vs-pairs"),
 ]
 
 
