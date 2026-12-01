@@ -3,6 +3,7 @@ package io.github.lightspeedintelligence.abconfig.web;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import io.github.lightspeedintelligence.abconfig.AbtestContext;
+import io.github.lightspeedintelligence.abconfig.AbtestContextCache;
 import io.github.lightspeedintelligence.abconfig.TipsyAbConfigClient;
 import io.github.lightspeedintelligence.abconfig.UserInfo;
 import java.util.UUID;
@@ -25,7 +26,8 @@ import org.slf4j.LoggerFactory;
  * construct the context yourself via
  * {@link TipsyAbConfigClient#newAbtestContext(String, java.util.Map, String)}.
  *
- * <p><b>FAN-OUT WARNING.</b> {@link #wrap} exposes the per-request context via
+ * <p><b>FAN-OUT WARNING.</b> {@link #wrap} exposes the per-request context (and
+ * its {@link io.github.lightspeedintelligence.abconfig.AbtestContextCache}) via
  * the {@link AbtestContextHolder} {@code ThreadLocal}, which does NOT propagate
  * across virtual-thread / executor fan-out (see {@link AbtestContextHolder}).
  * Use it only when the handler does its config reads on the same thread the
@@ -110,27 +112,36 @@ public final class HttpServerSupport {
      *
      * <ol>
      *   <li>extracts the trace id ({@link #extractTraceId});</li>
+     *   <li>creates a per-request {@link AbtestContextCache} carrying that trace
+     *       id;</li>
      *   <li>invokes {@code provider} to obtain the {@link UserInfo} (a
      *       {@code null} provider, a thrown exception, or a {@code null} return
      *       degrades to {@link TipsyAbConfigClient#emptyAbtestContext()} + a
-     *       WARN; a present {@link UserInfo} — even one with an empty experimentHashId — is
+     *       WARN, and that empty context is NOT put into the cache; a present
+     *       {@link UserInfo} — even one with an empty experimentHashId — is
      *       passed through as-is);</li>
-     *   <li>builds an {@link AbtestContext} via
-     *       {@link TipsyAbConfigClient#newAbtestContext(String, java.util.Map, String)};</li>
-     *   <li>binds it on {@link AbtestContextHolder} for the duration of
-     *       {@code next.handle}, clearing it in a {@code finally} block.</li>
+     *   <li>takes the {@link AbtestContext} for that user from the cache via
+     *       {@link TipsyAbConfigClient#abtestContextFor(AbtestContextCache, String, java.util.Map)},
+     *       so {@code abtestContextFor(AbtestContextHolder.getCache(), uid, attrs)}
+     *       inside the handler returns the same context (the context stores a
+     *       shallow copy of the provider's attrs);</li>
+     *   <li>binds the context and the cache on {@link AbtestContextHolder} for
+     *       the duration of {@code next.handle}, clearing both in a
+     *       {@code finally} block.</li>
      * </ol>
      *
-     * <p><b>FAN-OUT WARNING.</b> The context is bound on a {@link ThreadLocal}
-     * and is only visible on the dispatching thread. It does NOT propagate across
-     * virtual-thread / executor fan-out. If your handler fans the request out,
-     * read the context off the holder once at the top of {@code next} and pass it
-     * explicitly to every downstream {@code getConfig} call.
+     * <p><b>FAN-OUT WARNING.</b> The context and the cache are bound on a
+     * {@link ThreadLocal} and are only visible on the dispatching thread. They do
+     * NOT propagate across virtual-thread / executor fan-out. If your handler fans
+     * the request out, read the context (and the cache, if you call
+     * {@code abtestContextFor}) off the holder once at the top of {@code next} and
+     * pass them explicitly to every downstream call.
      *
      * @param client   the SDK client used to build the context
      * @param provider extracts the user identity (may be {@code null} → always empty context)
      * @param next     the wrapped handler
-     * @return a handler that binds a per-request {@link AbtestContext}
+     * @return a handler that binds a per-request {@link AbtestContext} and
+     *         {@link AbtestContextCache}
      * @throws NullPointerException if {@code client} or {@code next} is {@code null}
      */
     public static HttpHandler wrap(
@@ -143,8 +154,10 @@ public final class HttpServerSupport {
         }
         return exchange -> {
             String traceId = extractTraceId(exchange);
-            AbtestContext abctx = buildContext(client, provider, exchange, traceId);
+            AbtestContextCache cache = new AbtestContextCache(traceId);
+            AbtestContext abctx = buildContext(client, provider, exchange, cache, traceId);
             AbtestContextHolder.set(abctx);
+            AbtestContextHolder.setCache(cache);
             try {
                 next.handle(exchange);
             } finally {
@@ -154,13 +167,15 @@ public final class HttpServerSupport {
     }
 
     /**
-     * Builds the per-request context, degrading to an empty context (with a WARN)
-     * when {@code provider} is absent, returns {@code null}, or throws.
+     * Takes the per-request context from {@code cache}, degrading to an empty
+     * context (not cached) when {@code provider} is absent, returns {@code null},
+     * or throws (the throw is logged at WARN).
      */
     private static AbtestContext buildContext(
             TipsyAbConfigClient client,
             AbtestUserProvider provider,
             HttpExchange exchange,
+            AbtestContextCache cache,
             String traceId) {
         if (provider == null) {
             return client.emptyAbtestContext();
@@ -176,6 +191,6 @@ public final class HttpServerSupport {
         if (user == null) {
             return client.emptyAbtestContext();
         }
-        return client.newAbtestContext(user.experimentHashId(), user.attrs(), traceId);
+        return client.abtestContextFor(cache, user.experimentHashId(), user.attrs());
     }
 }

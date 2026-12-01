@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.lightspeedintelligence.abconfig.AbtestContext;
+import io.github.lightspeedintelligence.abconfig.AbtestContextCache;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -100,6 +101,57 @@ final class AbtestContextHolderTest {
         AbtestContextHolder.set(ctxA);
         AbtestContextHolder.set(ctxB);
         assertSame(ctxB, AbtestContextHolder.get(), "the second set wins");
+    }
+
+    // ------------------------------------------------------------------
+    // setCache / getCache / clear (AbtestContextCache binding)
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("setCache then getCache returns the same instance; setCache(null) unbinds")
+    void setCacheGetCache() {
+        assertNull(AbtestContextHolder.getCache(), "no cache bound initially");
+        AbtestContextCache cache = new AbtestContextCache("t-holder");
+        AbtestContextHolder.setCache(cache);
+        assertSame(cache, AbtestContextHolder.getCache());
+
+        AbtestContextCache other = new AbtestContextCache();
+        AbtestContextHolder.setCache(other);
+        assertSame(other, AbtestContextHolder.getCache(), "the second setCache wins");
+
+        AbtestContextHolder.setCache(null);
+        assertNull(AbtestContextHolder.getCache(), "setCache(null) is an explicit unbind");
+    }
+
+    @Test
+    @DisplayName("context and cache bindings are independent; clear() removes both")
+    void clearRemovesContextAndCache() {
+        AbtestContextCache cache = new AbtestContextCache();
+        AbtestContextHolder.set(ctxA);
+        AbtestContextHolder.setCache(cache);
+
+        AbtestContextHolder.set(null);
+        assertSame(cache, AbtestContextHolder.getCache(), "unbinding the context keeps the cache");
+        AbtestContextHolder.set(ctxA);
+        AbtestContextHolder.setCache(null);
+        assertSame(ctxA, AbtestContextHolder.get(), "unbinding the cache keeps the context");
+
+        AbtestContextHolder.setCache(cache);
+        AbtestContextHolder.clear();
+        assertNull(AbtestContextHolder.get(), "clear unbinds the context");
+        assertNull(AbtestContextHolder.getCache(), "clear unbinds the cache too");
+    }
+
+    @Test
+    @DisplayName("fan-out: a bound cache is NOT visible on a child virtual thread (getCache() == null)")
+    void fanOutDoesNotPropagateCacheToChildThread() throws Exception {
+        AbtestContextCache cache = new AbtestContextCache();
+        AbtestContextHolder.setCache(cache);
+        try (ExecutorService vexec = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<AbtestContextCache> childSaw = vexec.submit(AbtestContextHolder::getCache);
+            assertNull(childSaw.get(), "the cache binding does not cross a fan-out");
+        }
+        assertSame(cache, AbtestContextHolder.getCache());
     }
 
     // ------------------------------------------------------------------

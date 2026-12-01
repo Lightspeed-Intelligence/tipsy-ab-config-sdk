@@ -1,6 +1,7 @@
 package io.github.lightspeedintelligence.abconfig.web;
 
 import io.github.lightspeedintelligence.abconfig.AbtestContext;
+import io.github.lightspeedintelligence.abconfig.AbtestContextCache;
 
 /**
  * A {@link ThreadLocal}-backed holder for the per-request {@link AbtestContext},
@@ -33,11 +34,19 @@ import io.github.lightspeedintelligence.abconfig.AbtestContext;
  * {@code ThreadLocal} carry would be unsafe under the consumer's fan-out (design
  * 01 "有意差异" F3).
  *
+ * <p>The holder can also carry the request's {@link AbtestContextCache}
+ * ({@link #setCache} / {@link #getCache}). The FAN-OUT WARNING above applies to
+ * it unchanged: a child thread calling {@link #getCache()} sees {@code null}, and
+ * {@code abtestContextFor(null, ...)} then silently creates a fresh context on
+ * every call. For fan-out, read the cache once on the handler thread and pass it
+ * explicitly.
+ *
  * <p>All methods are static; this class is not instantiable.
  */
 public final class AbtestContextHolder {
 
     private static final ThreadLocal<AbtestContext> HOLDER = new ThreadLocal<>();
+    private static final ThreadLocal<AbtestContextCache> CACHE = new ThreadLocal<>();
 
     private AbtestContextHolder() {
         // no instances
@@ -71,12 +80,45 @@ public final class AbtestContextHolder {
     }
 
     /**
-     * Removes any {@link AbtestContext} bound to the current thread. Always call
-     * this in a {@code finally} block after {@link #set(AbtestContext)} so a
-     * recycled pool thread does not retain a stale context.
+     * Removes any {@link AbtestContext} AND any {@link AbtestContextCache} bound
+     * to the current thread. Always call this in a {@code finally} block after
+     * {@link #set(AbtestContext)} / {@link #setCache(AbtestContextCache)} so a
+     * recycled pool thread does not retain a stale context or cache.
      */
     public static void clear() {
         HOLDER.remove();
+        CACHE.remove();
+    }
+
+    /**
+     * Binds {@code cache} to the current thread, replacing any previously bound
+     * cache. Pair every {@code setCache} with a {@link #clear()} in a
+     * {@code finally} block.
+     *
+     * <p>Same fan-out caveat as the class-level warning: the binding is visible
+     * on the current thread only.
+     *
+     * @param cache the per-request cache to bind (may be {@code null} to unbind)
+     */
+    public static void setCache(AbtestContextCache cache) {
+        if (cache == null) {
+            CACHE.remove();
+        } else {
+            CACHE.set(cache);
+        }
+    }
+
+    /**
+     * Returns the {@link AbtestContextCache} bound to the CURRENT thread, or
+     * {@code null} if none is bound. A {@code null} return on a fanned-out child
+     * thread is the expected symptom of the fan-out warning; passing that
+     * {@code null} to {@code abtestContextFor} creates a fresh context per call
+     * instead of reusing the request's.
+     *
+     * @return the bound cache, or {@code null}
+     */
+    public static AbtestContextCache getCache() {
+        return CACHE.get();
     }
 
     /**
