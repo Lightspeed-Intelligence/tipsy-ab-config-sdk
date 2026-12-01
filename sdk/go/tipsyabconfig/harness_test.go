@@ -225,6 +225,9 @@ type fakeAbtestServer struct {
 	calls     int
 	callsByNS map[string]int
 	lastReq   *abtestv1.GetExperimentResultRequest
+	// reqs records every GetExperimentResultRequest received, in arrival
+	// order (used to check the user_attrs / trace_id of each RPC).
+	reqs []*abtestv1.GetExperimentResultRequest
 }
 
 func newFakeAbtestServer() *fakeAbtestServer {
@@ -271,11 +274,19 @@ func (f *fakeAbtestServer) LastRequest() *abtestv1.GetExperimentResultRequest {
 	return f.lastReq
 }
 
+// Requests returns a copy of every GetExperimentResultRequest received so far.
+func (f *fakeAbtestServer) Requests() []*abtestv1.GetExperimentResultRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*abtestv1.GetExperimentResultRequest(nil), f.reqs...)
+}
+
 func (f *fakeAbtestServer) GetExperimentResult(ctx context.Context, req *abtestv1.GetExperimentResultRequest) (*abtestv1.GetExperimentResultResponse, error) {
 	f.mu.Lock()
 	f.calls++
 	f.callsByNS[req.Namespace]++
 	f.lastReq = req
+	f.reqs = append(f.reqs, req)
 	delay := f.delay
 	err := f.errByNS[req.Namespace]
 	if err == nil {
