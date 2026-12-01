@@ -330,6 +330,7 @@ def _middleware_app(cli, user_provider, seen: dict, other_attrs=None):
     async def handler(request):
         seen["mw_ctx"] = abtest_ctx_var.get()
         seen["cache"] = _abctx_cache_var.get()
+        seen["entries_at_handler"] = list(seen["cache"]._entries.values())
         uid = request.headers.get("X-User-Id", "")
         seen["for_same"] = cli.abtest_context_for(uid, {"country": "US"})
         seen["for_other"] = cli.abtest_context_for(uid, other_attrs or {"country": "JP"})
@@ -387,7 +388,10 @@ async def test_s10_middleware_empty_ctx_not_cached(cli, ab_servicer, provider):
     assert seen["cache"].trace_id == "trace-mw"
     assert mw_ctx.experiment_hash_id == ""
     assert mw_ctx.trace_id == "trace-mw"
-    # The empty ctx is not in the cache: For("", {...}) builds its own.
+    # The empty ctx is not in the cache, under any key: nothing was cached
+    # before the handler ran, and it isn't among the entries afterwards.
+    assert seen["entries_at_handler"] == []
+    assert all(c is not mw_ctx for c in seen["cache"]._entries.values())
     assert seen["for_same"] is not mw_ctx
     assert seen["for_same"].trace_id == "trace-mw"
     assert seen["value"] == "full-1"
