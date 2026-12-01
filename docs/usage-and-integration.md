@@ -350,6 +350,14 @@ value, err := client.GetConfig(ctx, abctx, "my-app", "feature_x", "off")
 // 别处以相同 uid + 条件调用，拿到的是同一个 abctx
 ```
 
+用 `GinMiddleware` 时，gin handler 里要传 `c.Request.Context()`（或开启 gin 的
+`ContextWithFallback`），不要直接传 `*gin.Context`：gin 默认不把 `Value` 委托给请求 ctx，
+传 `c` 会找不到中间件装在请求上的缓存，每次都新建上下文（不报错，但不复用）。
+
+```go
+abctx := client.AbtestContextFor(c.Request.Context(), uid, attrs)
+```
+
 Python：
 
 ```python

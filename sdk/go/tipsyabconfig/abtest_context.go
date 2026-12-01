@@ -185,8 +185,11 @@ func (c *Client) NewAbtestContext(parentCtx context.Context, experimentHashID st
 // GetExperimentResult RPC issued from this ctx (lazy per-ns fetch / explicit
 // prefetch) carries this trace_id.
 //
-// Use this in Gin / net/http middleware to propagate an inbound X-Trace-Id /
-// X-Request-Id from the upstream request; see Middleware / GinMiddleware.
+// Use this in your own middleware to propagate an inbound trace id from the
+// upstream request. The SDK's Middleware / GinMiddleware no longer call it:
+// they install an AbtestContext cache with the resolved trace id
+// (WithAbtestContextCacheTraceID) and build the attached AbtestContext through
+// AbtestContextFor.
 func (c *Client) NewAbtestContextWithTraceID(parentCtx context.Context, experimentHashID string, userAttrs map[string]any, traceID string) *AbtestContext {
 	return c.newAbtestContext(parentCtx, experimentHashID, userAttrs, traceID)
 }

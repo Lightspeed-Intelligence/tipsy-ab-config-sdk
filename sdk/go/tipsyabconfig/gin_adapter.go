@@ -36,7 +36,11 @@ type GinLikeContext interface {
 // the request ctx it sets back via gc.SetRequest, and takes the AbtestContext
 // from it via AbtestContextFor when the provider succeeds (see Middleware for
 // what that changes); a nil provider or a provider error builds an
-// EmptyAbtestContext, which is not cached.
+// EmptyAbtestContext, which is not cached. In gin handlers pass
+// c.Request.Context() (not the *gin.Context itself) to AbtestContextFor, or
+// enable gin's ContextWithFallback: by default (*gin.Context).Value does not
+// fall back to the request ctx, so the cache is not found and every call
+// builds a fresh, uncached AbtestContext.
 //
 // Like Middleware, construction issues NO prefetch RPC by default. Pass
 // PrefetchPaths(...) to opt specific exact request paths into
