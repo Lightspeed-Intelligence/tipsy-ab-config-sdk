@@ -124,7 +124,8 @@ class FakeAbtestServicer(abtest_pb2_grpc.AbtestServiceServicer):
     Mirrors the Go test harness's abServer: per-ns canned
     ``GetExperimentResultResponse``, per-ns error injection, call counters
     (total + per-ns), an artificial delay (to make concurrent first-accessors
-    genuinely race in-flight), and the last received request.
+    genuinely race in-flight), the last received request, and every received
+    request in arrival order.
     """
 
     def __init__(self) -> None:
@@ -134,6 +135,7 @@ class FakeAbtestServicer(abtest_pb2_grpc.AbtestServiceServicer):
         self.calls_by_ns: Dict[str, int] = {}
         self.delay: float = 0.0
         self.last_req: Optional[abtest_pb2.GetExperimentResultRequest] = None
+        self.reqs: List[abtest_pb2.GetExperimentResultRequest] = []
 
     def set_response(
         self,
@@ -155,6 +157,7 @@ class FakeAbtestServicer(abtest_pb2_grpc.AbtestServiceServicer):
             self.calls_by_ns.get(request.namespace, 0) + 1
         )
         self.last_req = request
+        self.reqs.append(request)
         if self.delay:
             await asyncio.sleep(self.delay)
         err = self.errors.get(request.namespace)

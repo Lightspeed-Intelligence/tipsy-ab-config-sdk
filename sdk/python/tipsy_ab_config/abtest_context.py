@@ -27,6 +27,14 @@ We expose ``abtest_ctx_var`` (a :class:`contextvars.ContextVar`) so the
 FastAPI / Starlette middleware can stash the ctx for the request lifetime,
 and ``Client.get_config`` retrieves it via ``contextvars`` when the caller
 didn't pass one explicitly.
+
+Request-scoped reuse across read sites: :func:`abtest_context_cache` installs
+an :class:`AbtestContextCache` on a second ContextVar, and
+:meth:`Client.abtest_context_for` returns ONE AbtestContext per
+``(client, uid, wire-equal attrs)`` within it, so read sites that pass the same
+uid + attrs share the per-ns memo (at most one RPC per ns), while different
+attrs get their own ctx. The cache has no size limit: install it per request
+or per task, never on a long-lived context.
 """
 
 from __future__ import annotations
@@ -35,7 +43,7 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, Hashable, Mapping, Optional, TYPE_CHECKING
 
 import contextvars
 
@@ -331,6 +339,105 @@ class AbtestContext:
             # Per-ns failure degrades silently (the RPC helper already logs +
             # bumps the fallback metric); the caller falls through to full.
             return _EMPTY_RESULT
+
+
+class AbtestContextCache:
+    """Request-scoped table of AbtestContexts keyed by client + uid + attrs.
+
+    Install one per request (or per task) with :func:`abtest_context_cache`;
+    :meth:`Client.abtest_context_for` then gets or creates the ctx for a
+    ``(client, experiment_hash_id, attrs)`` triple, where attrs compare by
+    their wire encoding (what ``GetExperimentResult`` would send). Every ctx
+    created through one cache carries the cache's ``trace_id``.
+
+    asyncio child tasks copy the current context, so they see the SAME cache
+    object and share its entries. There is no size limit and no eviction: a
+    request only ever sees a handful of uid + attrs combinations, but a cache
+    left on a long-lived context grows forever.
+    """
+
+    __slots__ = ("_entries", "_trace_id")
+
+    def __init__(self, trace_id: Optional[str] = None) -> None:
+        # Same rule as AbtestContext: None / "" ⇒ fresh UUID v4.
+        self._trace_id: str = trace_id if trace_id else str(uuid.uuid4())
+        self._entries: Dict[Hashable, AbtestContext] = {}
+
+    @property
+    def trace_id(self) -> str:
+        """trace_id shared by every AbtestContext created through this cache."""
+        return self._trace_id
+
+    def _get_or_create(
+        self, key: Hashable, create: Callable[[], AbtestContext]
+    ) -> AbtestContext:
+        """Return the ctx stored under ``key``, creating it on first use.
+
+        Crosses no ``await`` (``create`` only constructs a ctx, no RPC), so it
+        is atomic on the event loop. ``dict.setdefault`` additionally keeps
+        the stored ctx unique when sync code calls in from worker threads.
+        """
+        ctx = self._entries.get(key)
+        if ctx is None:
+            ctx = self._entries.setdefault(key, create())
+        return ctx
+
+
+# The installed AbtestContextCache, if any. Internal: install it through
+# abtest_context_cache() (or AbtestMiddleware / Client.abtest_scope).
+_abctx_cache_var: contextvars.ContextVar[Optional[AbtestContextCache]] = (
+    contextvars.ContextVar("tipsy_ab_config.abtest_ctx_cache", default=None)
+)
+
+
+class _AbctxCacheScope:
+    """Context manager returned by :func:`abtest_context_cache`.
+
+    Works with both ``with`` and ``async with``. Single use: each
+    :func:`abtest_context_cache` call returns a new scope.
+    """
+
+    __slots__ = ("_token", "_trace_id")
+
+    def __init__(self, trace_id: Optional[str]) -> None:
+        self._trace_id = trace_id
+        self._token: Optional[contextvars.Token[Optional[AbtestContextCache]]] = None
+
+    def __enter__(self) -> AbtestContextCache:
+        cache = _abctx_cache_var.get()
+        if cache is None:
+            cache = AbtestContextCache(self._trace_id)
+            self._token = _abctx_cache_var.set(cache)
+        return cache
+
+    def __exit__(self, *exc_info: object) -> None:
+        if self._token is not None:
+            _abctx_cache_var.reset(self._token)
+            self._token = None
+
+    async def __aenter__(self) -> AbtestContextCache:
+        return self.__enter__()
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self.__exit__(*exc_info)
+
+
+def abtest_context_cache(*, trace_id: Optional[str] = None) -> _AbctxCacheScope:
+    """Install a request-scoped :class:`AbtestContextCache` for the block.
+
+    Use as ``with abtest_context_cache(trace_id=...) as cache:`` (or
+    ``async with``). If the current context already has a cache, the block
+    reuses it — its entries stay reachable, ``trace_id`` is ignored, and the
+    exit leaves it installed. Otherwise a new cache is created (``trace_id``
+    None / "" ⇒ fresh UUID v4), installed, and removed again on exit.
+
+    Inside the block :meth:`Client.abtest_context_for` returns one
+    AbtestContext per client + uid + wire-equal attrs. Install per request or
+    per task: tasks spawned inside the block inherit the cache, so a
+    background task that outlives the request keeps using (and growing) it —
+    give such tasks a fresh context or use :meth:`Client.new_abtest_context`.
+    """
+    return _AbctxCacheScope(trace_id)
 
 
 def _ensure_ctx(ctx: Optional[AbtestContext]) -> AbtestContext:

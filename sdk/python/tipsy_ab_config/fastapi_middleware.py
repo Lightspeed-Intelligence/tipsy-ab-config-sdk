@@ -36,6 +36,11 @@ inbound ``X-Trace-Id`` header first, falls back to ``X-Request-Id``, and
 otherwise generates a fresh UUID v4. The resolved id is forwarded onto every
 GetExperimentResult RPC this request issues so the SDK, the server log line
 and any downstream tracing share one identifier.
+
+Each request also gets an ``AbtestContextCache`` (``abtest_context_cache``)
+with that trace_id, so handlers can call ``sdk.abtest_context_for(uid, attrs)``:
+the provider's ``(uid, attrs)`` returns the very ctx the middleware stashed,
+other attrs get their own ctx with the same trace_id.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ from typing import (
     Tuple,
 )
 
-from .abtest_context import abtest_ctx_var
+from .abtest_context import abtest_context_cache, abtest_ctx_var
 
 logger = logging.getLogger("tipsy_ab_config.middleware")
 
@@ -94,21 +99,25 @@ class AbtestMiddleware:
 
     1. resolves the request's ``trace_id`` (``X-Trace-Id`` > ``X-Request-Id``
        > generated UUID v4);
-    2. invokes the async ``user_provider`` (returns ``(uid, attrs)``);
-    3. builds the AbtestContext via :meth:`Client.new_abtest_context`
-       (synchronous; pure create — NO RPC at construction), passing the
-       resolved ``trace_id``; on provider error the ctx is empty but still
-       carries the resolved id;
-    4. OPTIONALLY warms the default namespace: when ``prefetch_paths`` is
+    2. installs an :class:`AbtestContextCache` with that ``trace_id`` via
+       :func:`abtest_context_cache` (a cache already installed on the current
+       context is reused as is, together with its own trace_id);
+    3. invokes the async ``user_provider`` (returns ``(uid, attrs)``);
+    4. gets the AbtestContext via :meth:`Client.abtest_context_for` from that
+       cache (synchronous; pure create — NO RPC at construction); with no
+       provider, or on provider error, the ctx is empty, carries the resolved
+       id, and is NOT put into the cache;
+    5. OPTIONALLY warms the default namespace: when ``prefetch_paths`` is
        configured and the request path EXACTLY matches a whitelisted path
        (and the SDK has a default namespace), it calls
        :meth:`AbtestContext.prefetch_config_version_flat_kv_for_namespace`.
        An empty whitelist (the default), a non-matching path, or no default
        namespace ⇒ no prefetch (construction stays RPC-free; the first
        ``get_config`` pays the RPC latency);
-    5. stashes the ctx on the :data:`abtest_ctx_var` ContextVar;
-    6. calls downstream;
-    7. resets the contextvar token in ``finally``.
+    6. stashes the ctx on the :data:`abtest_ctx_var` ContextVar;
+    7. calls downstream;
+    8. resets the contextvar token in ``finally``, and removes the cache if
+       step 2 installed it.
 
     The middleware is ASGI 3 compatible; it works with FastAPI, Starlette,
     Quart, and Litestar without any additional adapter.
@@ -139,38 +148,39 @@ class AbtestMiddleware:
 
         request = Request(scope, receive=receive)
         trace_id = _extract_trace_id(request)
-        real_ctx = False
-        try:
-            if self.user_provider is None:
-                # empty_abtest_context() does not accept trace_id (no RPCs
-                # will be issued), but we still want a non-empty trace_id on
-                # the ctx so business code observing ctx.trace_id sees the
-                # inbound value. Build the empty ctx then overwrite the
-                # auto-generated id with the inbound one.
+        with abtest_context_cache(trace_id=trace_id):
+            real_ctx = False
+            try:
+                if self.user_provider is None:
+                    # empty_abtest_context() does not accept trace_id (no RPCs
+                    # will be issued), but we still want a non-empty trace_id
+                    # on the ctx so business code observing ctx.trace_id sees
+                    # the inbound value. Build the empty ctx then overwrite
+                    # the auto-generated id with the inbound one.
+                    ctx = self.sdk.empty_abtest_context()
+                    ctx.trace_id = trace_id
+                else:
+                    uid, attrs = await self.user_provider(request)
+                    ctx = self.sdk.abtest_context_for(uid, attrs)
+                    real_ctx = True
+            except Exception:  # noqa: BLE001
+                logger.exception("tipsy_ab_config: user provider raised; using empty ctx")
                 ctx = self.sdk.empty_abtest_context()
                 ctx.trace_id = trace_id
-            else:
-                uid, attrs = await self.user_provider(request)
-                ctx = self.sdk.new_abtest_context(uid, attrs, trace_id=trace_id)
-                real_ctx = True
-        except Exception:  # noqa: BLE001
-            logger.exception("tipsy_ab_config: user provider raised; using empty ctx")
-            ctx = self.sdk.empty_abtest_context()
-            ctx.trace_id = trace_id
-            real_ctx = False
+                real_ctx = False
 
-        # URL-whitelisted opt-in prefetch (design D4): only warm the default
-        # namespace for a REAL user ctx whose request path EXACTLY matches the
-        # whitelist and when a default namespace exists. Empty whitelist / no
-        # match / no default ns ⇒ no prefetch (avoids the "every request fires
-        # a wasted experiment RPC" anti-pattern).
-        if real_ctx and request.url.path in self.prefetch_paths:
-            default_ns = self.sdk.default_namespace
-            if default_ns:
-                ctx.prefetch_config_version_flat_kv_for_namespace(default_ns)
+            # URL-whitelisted opt-in prefetch (design D4): only warm the
+            # default namespace for a REAL user ctx whose request path EXACTLY
+            # matches the whitelist and when a default namespace exists. Empty
+            # whitelist / no match / no default ns ⇒ no prefetch (avoids the
+            # "every request fires a wasted experiment RPC" anti-pattern).
+            if real_ctx and request.url.path in self.prefetch_paths:
+                default_ns = self.sdk.default_namespace
+                if default_ns:
+                    ctx.prefetch_config_version_flat_kv_for_namespace(default_ns)
 
-        token = abtest_ctx_var.set(ctx)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            abtest_ctx_var.reset(token)
+            token = abtest_ctx_var.set(ctx)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                abtest_ctx_var.reset(token)
