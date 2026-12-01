@@ -20,6 +20,39 @@ bump first, then an SDK tag bump.
 
 ## [Unreleased]
 
+### Added
+
+- 请求级 AbtestContext 缓存：同一请求里 uid 和条件相同的读取拿到同一个 `AbtestContext`，共用
+  它按 namespace 记忆的实验结果；条件不同的读取各建各的、各发各的请求，SDK 不合并条件。
+  - `WithAbtestContextCache(ctx)` / `WithAbtestContextCacheTraceID(ctx, traceID)`：在 ctx 上安装
+    缓存，返回带缓存的子 ctx。`traceID` 为空或用前者时生成 UUID，缓存建的所有上下文共用它。
+    ctx 上已有缓存时原样返回传入的 ctx（第二次给的 trace id 不生效）。
+  - `(*Client).AbtestContextFor(ctx, experimentHashID, userAttrs)`：从 ctx 上的缓存取或建。
+    "条件相同"按发给服务端的内容判断（与 RPC 用同一套编码规则：`nil` 与空 map 相同，
+    `int` / `int32` / `int64` 值相同即相同，`float32` / `float64` 按转成 64 位后的值比较，不支持的
+    类型丢弃，整数 / 浮点 / 字符串 / 布尔互不相同）。缓存建的上下文保存条件 map 的浅拷贝，
+    绑定创建它的 client，实验请求在 `context.WithoutCancel(安装缓存时的 ctx)` 下发出：保留该 ctx
+    上的值，不继承它的取消和截止时间，只受 `AbtestTimeout` 限制。ctx 上没有缓存时与
+    `NewAbtestContext(ctx, ...)` 相同，每次新建。
+  - 缓存不设上限、不淘汰，要按请求或按任务安装；比请求活得久的任务（例如在
+    `context.WithoutCancel(r.Context())` 上起的后台任务）会一直沿用请求的缓存，这类任务应从全新的
+    ctx 起，或直接用 `NewAbtestContext`。
+
+### Changed
+
+- `Middleware` / `GinMiddleware` 用解析出的 trace id 在请求 ctx 上安装 AbtestContext 缓存（请求上
+  已有缓存时沿用它及其 trace id；`GinMiddleware` 把带缓存的 ctx 设回 `gc.SetRequest`），
+  `UserProvider` 正常返回时挂到请求上的 `AbtestContext` 改由 `AbtestContextFor` 从缓存取，于是
+  处理函数里以相同 uid + 条件调用 `AbtestContextFor` 拿到的就是它。`UserProvider` 为空或出错时
+  照旧挂 `EmptyAbtestContext`，不放进缓存。通过 `AbtestContextFromContext` 和 `GinMiddleware`
+  的 `"abtest_ctx"` 键照旧能取到，读取结果不变；升级后有以下行为变化：
+  - 中间件挂的 `AbtestContext` 的实验请求不再跟随请求的取消和截止时间，只受 `AbtestTimeout`
+    限制：请求中途取消时那次 `GetExperimentResult` 正常完成（最多多跑到 `AbtestTimeout`），不再
+    计入 `sdk_abtest_canceled_total`，也不再打对应的 Info 日志；请求结束后在
+    `context.WithoutCancel(r.Context())` 上的读取仍能拿到真实的实验结果。
+  - 中间件挂的 `AbtestContext` 的 `UserInfo().Attrs` 由 `UserProvider` 返回的那个 map 变成它的
+    浅拷贝。
+
 ## [0.17.0] - 2026-11-27
 
 ### Changed
