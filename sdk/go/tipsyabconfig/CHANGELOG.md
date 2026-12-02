@@ -20,6 +20,8 @@ bump first, then an SDK tag bump.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-02
+
 ### Added
 
 - 请求级 AbtestContext 缓存：同一请求里 uid 和条件相同的读取拿到同一个 `AbtestContext`，共用

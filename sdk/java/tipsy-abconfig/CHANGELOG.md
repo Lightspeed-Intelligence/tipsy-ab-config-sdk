@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-02
+
 ### Added
 
 - **请求内按 uid + 条件复用 `AbtestContext`**。新增 `AbtestContextCache`（`new AbtestContextCache()` /
