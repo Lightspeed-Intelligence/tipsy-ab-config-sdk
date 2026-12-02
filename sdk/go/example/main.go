@@ -100,11 +100,27 @@ func main() {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		// Middleware also installs a request-scoped AbtestContext cache. A read
+		// point that needs other attrs asks for its own AbtestContext; the same
+		// uid + attrs anywhere else in this request gets the same one, so each
+		// distinct attrs set costs at most one experiment RPC per namespace.
+		// AbtestContextFor(r.Context(), uid, <the provider's attrs>) would
+		// return abctx itself.
+		proAbctx := sdk.AbtestContextFor(r.Context(), abctx.ExperimentHashID(), map[string]any{
+			"country": r.Header.Get("X-Country"),
+			"plan":    "pro",
+		})
+		proVal, err := sdk.GetConfigFloat64(r.Context(), proAbctx, "tipsy-chat", "rerank.threshold", 0.5)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		writeJSON(w, map[string]any{
-			"uid":      abctx.ExperimentHashID(),
-			"trace_id": abctx.TraceID(),
-			"key":      "rerank.threshold",
-			"value":    val,
+			"uid":       abctx.ExperimentHashID(),
+			"trace_id":  abctx.TraceID(),
+			"key":       "rerank.threshold",
+			"value":     val,
+			"pro_value": proVal,
 		})
 	})))
 

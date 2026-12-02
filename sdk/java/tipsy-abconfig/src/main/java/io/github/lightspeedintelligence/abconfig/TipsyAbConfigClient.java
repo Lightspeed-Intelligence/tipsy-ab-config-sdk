@@ -448,7 +448,37 @@ public final class TipsyAbConfigClient implements AutoCloseable {
         return newAbtestContextInternal(experimentHashId, attrs, traceId);
     }
 
-    private AbtestContext newAbtestContextInternal(
+    /**
+     * Returns the {@link AbtestContext} for {@code (experimentHashId, attrs)}
+     * from the request-scoped {@code cache}, creating it on first use, so reads
+     * within one request that pass the same experimentHashId and wire-equivalent
+     * attrs share one context (and at most one {@code GetExperimentResult} RPC
+     * per namespace). See {@link AbtestContextCache} for the equivalence rule.
+     * Different attrs get different contexts; the SDK never merges attrs.
+     *
+     * <p>A context created through the cache is built exactly like
+     * {@link #newAbtestContext(String, Map, String)}, except that it stores a
+     * shallow copy of {@code attrs} (later caller mutation does not affect it)
+     * and carries the cache's trace id. Contexts are bound to this client: two
+     * clients sharing one cache never share a context.
+     *
+     * <p>{@code cache == null} &rArr; a fresh context on every call, identical to
+     * {@link #newAbtestContext(String, Map)}.
+     *
+     * @param cache            the request-scoped cache (may be {@code null})
+     * @param experimentHashId the bucketing identifier ({@code null} &rArr; {@code ""})
+     * @param attrs            the user attributes (may be {@code null})
+     * @return the cached or newly created context (never {@code null})
+     */
+    public AbtestContext abtestContextFor(
+            AbtestContextCache cache, String experimentHashId, Map<String, Object> attrs) {
+        if (cache == null) {
+            return newAbtestContextInternal(experimentHashId, attrs, "");
+        }
+        return cache.getOrCreate(this, experimentHashId, attrs);
+    }
+
+    AbtestContext newAbtestContextInternal(
             String experimentHashId, Map<String, Object> attrs, String traceId) {
         // trace_id: empty ⇒ generate locally so SDK-side and server-side log
         // lines for this request share the same id.

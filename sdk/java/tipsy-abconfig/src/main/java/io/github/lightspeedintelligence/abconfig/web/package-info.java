@@ -13,11 +13,13 @@
  * <p>Two OPTIONAL conveniences live here for {@code thread-per-request} edges:
  * <ul>
  *   <li>{@link io.github.lightspeedintelligence.abconfig.web.AbtestContextHolder} — a {@code ThreadLocal}
- *       holder. <b>Does NOT propagate across virtual-thread / executor
- *       fan-out</b>; see its Javadoc.</li>
+ *       holder for the request's context and its
+ *       {@link io.github.lightspeedintelligence.abconfig.AbtestContextCache}. <b>Does NOT propagate
+ *       across virtual-thread / executor fan-out</b>; see its Javadoc.</li>
  *   <li>{@link io.github.lightspeedintelligence.abconfig.web.HttpServerSupport} — thin helpers for the JDK
  *       built-in {@code com.sun.net.httpserver.HttpServer} (trace-id extraction +
- *       a context-binding handler wrapper). Same fan-out caveat.</li>
+ *       a handler wrapper binding a per-request cache and context). Same fan-out
+ *       caveat.</li>
  * </ul>
  *
  * <p>Deliberately NOT provided (design 01 / 06): servlet {@code Filter}, Spring

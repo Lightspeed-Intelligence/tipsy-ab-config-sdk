@@ -32,9 +32,15 @@ type AbtestContext struct {
 	experimentHashID string
 	userAttrs        map[string]any
 
-	// parentCtx is the request ctx captured at construction. Lazy per-ns
-	// fetches (resultFor) inherit its deadline / cancellation so a request
-	// abort propagates to any in-flight GetExperimentResult RPC.
+	// parentCtx is the ctx captured at construction. Lazy per-ns fetches
+	// (resultFor) inherit its values, deadline and cancellation. For
+	// NewAbtestContext it is the caller's request ctx, so a request abort
+	// propagates to any in-flight GetExperimentResult RPC. For an
+	// AbtestContextFor result built by an AbtestContext cache (including the
+	// one Middleware / GinMiddleware attach) it is
+	// context.WithoutCancel(the cache's install ctx): the RPC keeps that ctx's
+	// values but is bounded only by Config.AbtestTimeout, not by the request's
+	// cancellation or deadline.
 	parentCtx context.Context
 
 	mu      sync.Mutex
@@ -68,7 +74,9 @@ type AbtestContext struct {
 // user_id; typically a uid, device id or any other stable per-subject key).
 // Business code retrieves it via AbtestContextFromContext(ctx).UserInfo()
 // (design 04 §B.4). Attrs is the same map the AbtestContext was constructed
-// with (may be nil); callers MUST treat it as read-only.
+// with (may be nil) — for an AbtestContextFor result built by an AbtestContext
+// cache (including the one Middleware / GinMiddleware attach) a shallow copy of
+// the map passed in; callers MUST treat it as read-only.
 type UserInfo struct {
 	ExperimentHashID string
 	Attrs            map[string]any
@@ -177,8 +185,11 @@ func (c *Client) NewAbtestContext(parentCtx context.Context, experimentHashID st
 // GetExperimentResult RPC issued from this ctx (lazy per-ns fetch / explicit
 // prefetch) carries this trace_id.
 //
-// Use this in Gin / net/http middleware to propagate an inbound X-Trace-Id /
-// X-Request-Id from the upstream request; see Middleware / GinMiddleware.
+// Use this in your own middleware to propagate an inbound trace id from the
+// upstream request. The SDK's Middleware / GinMiddleware no longer call it:
+// they install an AbtestContext cache with the resolved trace id
+// (WithAbtestContextCacheTraceID) and build the attached AbtestContext through
+// AbtestContextFor.
 func (c *Client) NewAbtestContextWithTraceID(parentCtx context.Context, experimentHashID string, userAttrs map[string]any, traceID string) *AbtestContext {
 	return c.newAbtestContext(parentCtx, experimentHashID, userAttrs, traceID)
 }
@@ -258,8 +269,9 @@ func (a *AbtestContext) ExperimentHashID() string {
 }
 
 // UserInfo returns the full user identity (experimentHashID + attrs) this ctx
-// was constructed with (design 04 §B.4). Attrs aliases the constructor map and
-// is read-only. Returns the zero UserInfo for a nil receiver.
+// was constructed with (design 04 §B.4). Attrs aliases the constructor map (a
+// shallow copy of the caller's map for a cache-built AbtestContextFor result)
+// and is read-only. Returns the zero UserInfo for a nil receiver.
 func (a *AbtestContext) UserInfo() UserInfo {
 	if a == nil {
 		return UserInfo{}

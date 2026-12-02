@@ -32,6 +32,16 @@ type GinLikeContext interface {
 // headers, so reading via gc.Request().Header is exactly equivalent and
 // avoids broadening the GinLikeContext interface.
 //
+// Like Middleware, it installs an AbtestContext cache (with that trace id) on
+// the request ctx it sets back via gc.SetRequest, and takes the AbtestContext
+// from it via AbtestContextFor when the provider succeeds (see Middleware for
+// what that changes); a nil provider or a provider error builds an
+// EmptyAbtestContext, which is not cached. In gin handlers pass
+// c.Request.Context() (not the *gin.Context itself) to AbtestContextFor, or
+// enable gin's ContextWithFallback: by default (*gin.Context).Value does not
+// fall back to the request ctx, so the cache is not found and every call
+// builds a fresh, uncached AbtestContext.
+//
 // Like Middleware, construction issues NO prefetch RPC by default. Pass
 // PrefetchPaths(...) to opt specific exact request paths into
 // default-namespace prefetch (gated on a real user ctx + non-empty
@@ -49,19 +59,19 @@ func (c *Client) GinMiddleware(gc GinLikeContext, provider UserProvider, opts ..
 		return
 	}
 	mc := resolveMiddlewareConfig(opts)
-	ctx := req.Context()
 	traceID := extractTraceFromRequest(req)
+	ctx := WithAbtestContextCacheTraceID(req.Context(), traceID)
 	var abctx *AbtestContext
 	realUser := false
 	if provider == nil {
 		abctx = c.EmptyAbtestContext()
 	} else {
-		experimentHashID, attrs, err := provider(ctx, req)
+		experimentHashID, attrs, err := provider(req.Context(), req)
 		if err != nil {
 			c.logger.Error("tipsyabconfig: user provider failed; using empty abtest ctx", "err", err, "trace_id", traceID)
 			abctx = c.EmptyAbtestContext()
 		} else {
-			abctx = c.NewAbtestContextWithTraceID(ctx, experimentHashID, attrs, traceID)
+			abctx = c.AbtestContextFor(ctx, experimentHashID, attrs)
 			realUser = true
 		}
 	}

@@ -42,9 +42,9 @@ namespace 至多拉取一次。创建上下文本身不发 RPC；可显式 prefe
 
 | 模块 | 发布标识/坐标 | 当前仓库元数据 |
 |---|---|---|
-| Go | module path + `sdk/go/tipsyabconfig/vX.Y.Z` tag | `v0.17.0` |
-| Python | `python-sdk/vX.Y.Z` / `tipsy-ab-config` | `v0.17.0` |
-| Java | `io.github.lightspeed-intelligence:tipsy-abconfig` | `v0.13.0` |
+| Go | module path + `sdk/go/tipsyabconfig/vX.Y.Z` tag | `v0.18.0` |
+| Python | `python-sdk/vX.Y.Z` / `tipsy-ab-config` | `v0.18.0` |
+| Java | `io.github.lightspeed-intelligence:tipsy-abconfig` | `v0.14.0` |
 | Go proto | `api/gen/go/vX.Y.Z` | `v0.8.0` |
 
 版本入口：
@@ -58,7 +58,7 @@ Go：仓库为私有，`go get` 需要 `GOPRIVATE` 和能读取本仓库的 git 
 
 ```bash
 go env -w GOPRIVATE='github.com/Lightspeed-Intelligence/*'
-go get github.com/Lightspeed-Intelligence/tipsy-ab-config-sdk/sdk/go/tipsyabconfig@v0.17.0
+go get github.com/Lightspeed-Intelligence/tipsy-ab-config-sdk/sdk/go/tipsyabconfig@v0.18.0
 ```
 
 构建环境的凭证要求：
@@ -331,6 +331,88 @@ namespace 的一次实验拉取。显式 prefetch 非阻塞且幂等，适合与
 `trace_id` 是调用方可选的关联标识。未提供时 SDK 生成 UUID；同一个上下文的实验请求共享
 该值。中间件优先复用 `X-Trace-Id`，其次 `X-Request-Id`。它只用于关联日志/请求，不改变
 分桶或配置解析。
+
+#### 按 uid + 条件复用 AbtestContext（请求级缓存）
+
+一个请求里不同读取点要用不同的条件（user attrs）时，不必自己在请求上维护多个上下文：
+在请求入口装一个 AbtestContext 缓存，各读取点用 uid 和条件向 SDK 要上下文。同一请求内
+uid 和条件相同的读取拿到同一个上下文，共用它按 namespace 记忆的实验结果（每个 namespace
+至多一次 `GetExperimentResult`）；条件不同的读取各有各的上下文、各发各的请求，互不替换。
+SDK 不合并条件。
+
+Go：
+
+```go
+ctx = tipsyabconfig.WithAbtestContextCache(ctx) // 或 WithAbtestContextCacheTraceID(ctx, traceID)
+
+abctx := client.AbtestContextFor(ctx, uid, map[string]any{"country": "JP"})
+value, err := client.GetConfig(ctx, abctx, "my-app", "feature_x", "off")
+// 别处以相同 uid + 条件调用，拿到的是同一个 abctx
+```
+
+用 `GinMiddleware` 时，gin handler 里要传 `c.Request.Context()`（或开启 gin 的
+`ContextWithFallback`），不要直接传 `*gin.Context`：gin 默认不把 `Value` 委托给请求 ctx，
+传 `c` 会找不到中间件装在请求上的缓存，每次都新建上下文（不报错，但不复用）。
+
+```go
+abctx := client.AbtestContextFor(c.Request.Context(), uid, attrs)
+```
+
+Python：
+
+```python
+from tipsy_ab_config import abtest_context_cache
+
+with abtest_context_cache(trace_id=trace_id) as cache:   # 也可 async with；trace_id 可省略
+    ctx = client.abtest_context_for("user-123", {"country": "JP"})
+    value = await client.get_config(ctx, "my-app", "feature_x", "off")
+```
+
+Java（显式传递缓存；`AbtestContextHolder` 的线程绑定只适用于请求不离开处理线程的场合）：
+
+```java
+AbtestContextCache cache = new AbtestContextCache(); // 或 new AbtestContextCache(traceId)
+AbtestContext abctx = client.abtestContextFor(cache, "user-123", Map.of("country", "JP"));
+String value = client.getConfig(abctx, "my-app", "feature_x", "off");
+
+// 线程绑定的可选便利：AbtestContextHolder.setCache(cache) / getCache()，
+// AbtestContextHolder.clear() 同时清掉上下文和缓存
+```
+
+规则：
+
+- **安装**：Go `WithAbtestContextCache` 返回带缓存的子 ctx，之后从它派生的 ctx 都找到同一个
+  缓存；ctx 上已有缓存时原样返回，第二次给的 trace id 不生效。Python `abtest_context_cache()`
+  设置 `ContextVar`，已有缓存时沿用，asyncio 子任务共用同一个缓存。Java 的缓存是普通对象，
+  由调用方创建并随请求传递，传 `null` 时每次新建。
+- **没装缓存**：`AbtestContextFor` / `abtest_context_for` 每次新建一个上下文，与手工
+  `NewAbtestContext` 相同。
+- **trace_id**：一个缓存里建出来的所有上下文共用缓存的 trace id（安装时给定，未给时生成 UUID）。
+- **"条件相同"按发给服务端的内容判断**：每一项按发 RPC 时的规则转成线上的值，转不了的项
+  （如 slice / list）丢弃，再按键名比较。于是空条件的各种写法（Go `nil` 与空 map、Python `None`
+  与 `{}`、Java `null` 与空 `Map`）相同；整数的不同类型值相同即相同（Go `int` / `int32` /
+  `int64`，Java `Integer` / `Long` / `Short` / `Byte`）；浮点按转成 64 位后的位模式比较
+  （`0.0` 与 `-0.0` 视为不同；`float32(0.5)` 与 `float64(0.5)` 相同，`float32(0.1)` 与 `0.1` 不同）；键的顺序无关。
+  整数、浮点、字符串、布尔互不相同：`1`、`1.0`、`"1"`、`true` 是四种不同的条件（Python 的
+  `True` 与 `1` 也不同）。
+- **条件存副本**：缓存建的上下文保存条件 map 的浅拷贝，调用之后修改自己的 map 不影响它；
+  用修改后的 map 再取会得到另一个上下文。上下文绑定创建它的 client，两个 client 不共用。
+- **SDK 自带中间件自动装缓存**：Go `Middleware` / `GinMiddleware`、Python `AbtestMiddleware`、
+  Java `HttpServerSupport.wrap` 用解析出的 trace id 装缓存，`UserProvider` 正常返回时挂到请求上的
+  上下文就从缓存取，所以处理函数里以相同 uid + 条件取到的就是中间件挂的那个；`UserProvider`
+  为空或出错时照旧挂空上下文，空上下文不放进缓存。Go、Python 中间件遇到请求上原先已有缓存时
+  沿用它（及其 trace id）；Java `HttpServerSupport.wrap` 每个请求新建缓存。
+  Python `Client.abtest_scope(...)` 例外：每次新装一个只在块内生效的缓存，`trace_id` 参数照旧生效。
+- **Go：缓存建的上下文的实验请求不跟随请求取消**：它们在 `context.WithoutCancel(安装缓存时的 ctx)`
+  下发出，保留该 ctx 上的值，但不继承它的取消和截止时间，只受 `AbtestTimeout`（默认 1.5 秒）
+  限制；读取时传给 `GetConfig*` 的 ctx 照旧只管这次调用等多久。所以请求结束后，在
+  `context.WithoutCancel(r.Context())` 上做的收尾读取仍能拿到真实的实验结果。中间件挂的上下文
+  也是缓存建的，同样适用（请求中途取消时，进行中的实验请求最多多跑到 `AbtestTimeout`）。
+- **缓存要按请求或按任务安装**：缓存不设上限、不淘汰，随持有它的 ctx / 上下文存活；不要装在进程级
+  长寿命的 ctx 上。比请求活得久的任务（Go 从请求 ctx 用 `context.WithoutCancel` 派生的后台任务、
+  Python 在请求里 `create_task` 起的长期任务）会一直沿用请求的缓存，条目只增不减、实验结果不刷新；
+  这类任务要用全新的 ctx / 上下文（Go 从 `context.Background()` 起，需要时在它上面装缓存；在已带缓存的
+  ctx 上再装不会换新），或直接用 `NewAbtestContext`（Python `new_abtest_context`）。
 
 ### 原始实验结果
 

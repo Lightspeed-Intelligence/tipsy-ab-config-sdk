@@ -15,6 +15,10 @@ This package mirrors the Go SDK 1:1:
   issues no RPC; each namespace is fetched lazily and memoised at-most-once on
   first dynamic ``get_config`` (or warmed up front via
   ``AbtestContext.prefetch_config_version_flat_kv_for_namespace``).
+- :func:`abtest_context_cache` installs a request-scoped
+  :class:`~tipsy_ab_config.abtest_context.AbtestContextCache`;
+  :func:`Client.abtest_context_for` then returns one AbtestContext per
+  uid + wire-equal attrs within it, so read sites share the per-ns memo.
 - :func:`Client.get_experiment_result` exposes the full wire request
   (namespace / user_info / layer_ids / type / display). New integrations should
   explicitly select ``EXPERIMENT_TYPE_CONFIG_VERSION``; ``custom_params`` is
@@ -36,13 +40,20 @@ from .exceptions import (
     StartupPullFailed,
     SDKClosed,
 )
-from .abtest_context import AbtestContext, UserInfo, abtest_ctx_var
+from .abtest_context import (
+    AbtestContext,
+    AbtestContextCache,
+    UserInfo,
+    abtest_context_cache,
+    abtest_ctx_var,
+)
 from .client import Client, init, Config
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 
 __all__ = [
     "AbtestContext",
+    "AbtestContextCache",
     "AbtestContextMissing",
     "Client",
     "Config",
@@ -52,6 +63,7 @@ __all__ = [
     "StartupPullFailed",
     "UserInfo",
     "__version__",
+    "abtest_context_cache",
     "abtest_ctx_var",
     "init",
 ]

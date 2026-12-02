@@ -16,6 +16,10 @@ Mirrors ``sdk/go/tipsyabconfig/sdk.go`` with asyncio semantics:
   fetched lazily and memoised at-most-once on first dynamic ``get_config``, or
   warmed up front via
   ``AbtestContext.prefetch_config_version_flat_kv_for_namespace``.
+- ``Client.abtest_context_for`` returns the ctx for a uid + attrs from the
+  request-scoped ``AbtestContextCache`` (``abtest_context_cache``), so read
+  sites with wire-equal attrs share one ctx; with no cache installed it is
+  ``new_abtest_context``.
 - ``Client.get_experiment_result`` is the thin client that exposes every
   wire parameter (namespace / user_info / layer_ids / type / display).
   New integrations explicitly select ``EXPERIMENT_TYPE_CONFIG_VERSION``;
@@ -31,6 +35,7 @@ import contextlib
 import json
 import logging
 import os
+import struct
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -40,6 +45,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Mapping,
@@ -55,6 +61,7 @@ import grpc.aio
 
 from .abtest_context import (
     AbtestContext,
+    AbtestContextCache,
     UserInfo,
     _ATTR_SOURCE_EXPERIMENT,
     _ATTR_SOURCE_GRAY_WHITELIST,
@@ -62,6 +69,7 @@ from .abtest_context import (
     _EMPTY_RESULT,
     _KeyAttribution,
     _UNATTRIBUTED,
+    _abctx_cache_var,
     _ensure_ctx,
     _is_no_user_experiment_hash_id,
     abtest_ctx_var,
@@ -1327,6 +1335,42 @@ class Client:
         """
         return AbtestContext(experiment_hash_id="", owner=self, empty=True)
 
+    def abtest_context_for(
+        self,
+        experiment_hash_id: str,
+        user_attrs: Optional[Mapping[str, Any]] = None,
+    ) -> AbtestContext:
+        """Return the request's AbtestContext for this uid + attrs (no RPC).
+
+        Looks up the :class:`AbtestContextCache` installed by
+        :func:`abtest_context_cache` (or :class:`AbtestMiddleware` /
+        :meth:`abtest_scope`). Within one cache, calls on this client with the
+        same ``experiment_hash_id`` and wire-equal ``user_attrs`` return the
+        SAME ctx, so they share its per-ns memo (at most one RPC per ns).
+        Wire-equal means equal after the ``GetExperimentResult`` encoding:
+        ``None`` and ``{}`` match, key order is irrelevant, ``True`` and ``1``
+        differ, and entries of unsupported types (dropped from the RPC) are
+        ignored. Different attrs get their own ctx and their own RPCs; the SDK
+        never merges attrs.
+
+        A ctx created here carries the cache's ``trace_id`` and a copy of
+        ``user_attrs`` (later edits to the caller's dict don't reach it). With
+        no cache installed every call creates a fresh ctx, exactly like
+        :meth:`new_abtest_context`.
+        """
+        cache = _abctx_cache_var.get()
+        if cache is None:
+            return self.new_abtest_context(experiment_hash_id, user_attrs)
+        uid = experiment_hash_id if experiment_hash_id is not None else ""
+        # Same normalisation as the AbtestContext constructor, so the key is
+        # computed from exactly what the ctx will store.
+        attrs = dict(user_attrs or {})
+        key = (self, uid, _abctx_cache_attrs_key(attrs))
+        return cache._get_or_create(
+            key,
+            lambda: self.new_abtest_context(uid, attrs, trace_id=cache.trace_id),
+        )
+
     @asynccontextmanager
     async def abtest_scope(
         self,
@@ -1343,13 +1387,24 @@ class Client:
         UUID v4). Construction issues no RPC; warm a namespace explicitly via
         :meth:`AbtestContext.prefetch_config_version_flat_kv_for_namespace` if
         desired.
+
+        The block also gets its OWN new :class:`AbtestContextCache` (with that
+        ``trace_id``), shadowing any cache already installed outside it: the
+        yielded ctx is the cache's entry for ``(experiment_hash_id,
+        user_attrs)``, so :meth:`abtest_context_for` with the same arguments
+        inside the block returns it, and every scope yields a fresh ctx. Both
+        the ctx and the cache are reset on exit.
         """
-        ctx = self.new_abtest_context(experiment_hash_id, user_attrs, trace_id=trace_id)
-        token = abtest_ctx_var.set(ctx)
+        cache_token = _abctx_cache_var.set(AbtestContextCache(trace_id))
         try:
-            yield ctx
+            ctx = self.abtest_context_for(experiment_hash_id, user_attrs)
+            token = abtest_ctx_var.set(ctx)
+            try:
+                yield ctx
+            finally:
+                abtest_ctx_var.reset(token)
         finally:
-            abtest_ctx_var.reset(token)
+            _abctx_cache_var.reset(cache_token)
 
     def mock_abtest_context(
         self,
@@ -2356,12 +2411,53 @@ def _encode_user_attrs(attrs: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _encode_value(v: Any) -> Optional[abtest_pb2.Value]:
+    wire = _wire_value(v)
+    if wire is None:
+        return None
+    field_name, value = wire
+    return abtest_pb2.Value(**{field_name: value})
+
+
+def _wire_value(v: Any) -> Optional[Tuple[str, Any]]:
+    """Map one user_attr value to its wire ``Value`` field ``(name, value)``.
+
+    The single source of the encoding rules, shared by :func:`_encode_value`
+    (the RPC payload) and :func:`_abctx_cache_attrs_key` (the
+    AbtestContextCache key), so "same key" and "same on the wire" are one
+    judgement. ``bool`` must be checked before ``int`` because
+    ``isinstance(True, int)`` is True. Unsupported types ⇒ ``None``.
+    """
     if isinstance(v, bool):
-        return abtest_pb2.Value(b=v)
+        return ("b", v)
     if isinstance(v, int):
-        return abtest_pb2.Value(i=v)
+        return ("i", v)
     if isinstance(v, float):
-        return abtest_pb2.Value(d=v)
+        return ("d", v)
     if isinstance(v, str):
-        return abtest_pb2.Value(s=v)
+        return ("s", v)
     return None
+
+
+def _abctx_cache_attrs_key(
+    attrs: Optional[Mapping[str, Any]],
+) -> FrozenSet[Tuple[Any, str, Any]]:
+    """Canonical, order-independent form of ``attrs`` for the cache key.
+
+    One ``(name, wire field, value)`` triple per encodable entry; entries the
+    RPC would drop are skipped silently (the RPC path already WARNs). A
+    ``float`` is keyed by its 64-bit pattern, matching the wire ``double``
+    (``0.0`` vs ``-0.0`` differ, a NaN matches itself). Structured tuples, not
+    a joined string, so names and values containing separators can't collide.
+    """
+    if not attrs:
+        return frozenset()
+    out = []
+    for name, v in attrs.items():
+        wire = _wire_value(v)
+        if wire is None:
+            continue
+        field_name, value = wire
+        if field_name == "d":
+            value = struct.pack("<d", value)
+        out.append((name, field_name, value))
+    return frozenset(out)

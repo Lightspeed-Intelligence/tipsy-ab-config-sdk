@@ -222,6 +222,20 @@ The middleware stores an `AbtestContext` in a request-scoped `ContextVar`.
 Prefetching is opt-in and exact-path matched. Trace selection is
 `X-Trace-Id`, then `X-Request-Id`, then a generated UUID.
 
+The middleware also installs a request-scoped `AbtestContextCache`. Read sites
+that need their own user attributes ask for a context by uid and attributes;
+attributes that encode identically on the wire share one context (and one
+experiment RPC per namespace), different attributes get separate contexts:
+
+```python
+ctx = client.abtest_context_for(uid, {"country": "US"})
+value = await client.get_config(ctx, "my-ns", "my-key", "")
+```
+
+Outside the middleware, install the cache per request or task with
+`with abtest_context_cache(trace_id=...):`. Without a cache,
+`abtest_context_for` creates a fresh context on every call.
+
 ## Compatibility and limitations
 
 - Python 3.10–3.13.
