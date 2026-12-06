@@ -83,3 +83,35 @@ func (c *Client) GinMiddleware(gc GinLikeContext, provider UserProvider, opts ..
 	gc.Set("abtest_ctx", abctx)
 	gc.SetRequest(req.WithContext(WithAbtestContext(ctx, abctx)))
 }
+
+// GinCacheMiddleware is the adapter form of CacheMiddleware for gin-shaped
+// contexts: it only installs an AbtestContext cache on the request ctx and
+// sets the request back via gc.SetRequest. It takes no UserProvider, builds no
+// AbtestContext, does not gc.Set("abtest_ctx", ...) and issues no RPC. See
+// CacheMiddleware for the traceID rules (nil func / empty result / panic ⇒
+// SDK-generated UUID) and for reuse of a cache already on the request.
+//
+// traceID receives gc.Request(). When the trace id lives on the gin context
+// rather than on the request, close over the *gin.Context in your glue:
+//
+//	r.Use(func(gc *gin.Context) {
+//	    tipsyabconfig.GinCacheMiddleware(ginAdapter{gc}, func(*http.Request) string {
+//	        return gc.GetString("trace")
+//	    })
+//	    gc.Next()
+//	})
+//
+// As with GinMiddleware, handlers must pass c.Request.Context() (not the
+// *gin.Context itself) to AbtestContextFor / AbtestContextForUID /
+// HasAbtestContextCache, or enable gin's ContextWithFallback.
+func GinCacheMiddleware(gc GinLikeContext, traceID func(*http.Request) string) {
+	if gc == nil {
+		return
+	}
+	req := gc.Request()
+	if req == nil {
+		return
+	}
+	ctx := WithAbtestContextCacheTraceID(req.Context(), cacheMiddlewareTraceID(traceID, req))
+	gc.SetRequest(req.WithContext(ctx))
+}

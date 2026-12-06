@@ -40,6 +40,12 @@ type abtestContextCache struct {
 
 	mu      sync.Mutex
 	entries map[abtestContextCacheKey]*AbtestContext
+	// firstByUID indexes, per (client, experimentHashID), the first
+	// AbtestContext the cache built for it — whatever its attrs. Written only
+	// when an entry is created and never overwritten or deleted (the cache
+	// never evicts), so AbtestContextForUID is an O(1) lookup that does not
+	// depend on map iteration order.
+	firstByUID map[abtestContextCacheUIDKey]*AbtestContext
 }
 
 // abtestContextCacheKey identifies one cache entry. Struct equality keeps the
@@ -49,6 +55,13 @@ type abtestContextCacheKey struct {
 	owner            *Client
 	experimentHashID string
 	attrs            string
+}
+
+// abtestContextCacheUIDKey identifies one firstByUID entry: an
+// abtestContextCacheKey without the attrs part.
+type abtestContextCacheUIDKey struct {
+	owner            *Client
+	experimentHashID string
 }
 
 // WithAbtestContextCache returns a child of ctx carrying a fresh AbtestContext
@@ -67,7 +80,8 @@ type abtestContextCacheKey struct {
 // example one started on context.WithoutCancel(r.Context())) keeps using the
 // request's cache and its memoised results — start such tasks from a fresh
 // ctx, or use NewAbtestContext directly. Middleware / GinMiddleware install a
-// cache automatically.
+// cache automatically; CacheMiddleware / GinCacheMiddleware install one and do
+// nothing else.
 func WithAbtestContextCache(ctx context.Context) context.Context {
 	return WithAbtestContextCacheTraceID(ctx, "")
 }
@@ -91,7 +105,20 @@ func WithAbtestContextCacheTraceID(ctx context.Context, traceID string) context.
 		installCtx: ctx,
 		traceID:    traceID,
 		entries:    make(map[abtestContextCacheKey]*AbtestContext, 1),
+		firstByUID: make(map[abtestContextCacheUIDKey]*AbtestContext, 1),
 	})
+}
+
+// HasAbtestContextCache reports whether ctx carries an AbtestContext cache
+// (installed on it or on a ctx it derives from; see WithAbtestContextCache).
+// It returns false for a ctx without a cache and for a nil ctx, and never
+// installs or builds anything.
+//
+// Use it when the no-cache path needs something AbtestContextFor does not do
+// there, e.g. building the AbtestContext through NewAbtestContextWithTraceID to
+// keep a business trace id.
+func HasAbtestContextCache(ctx context.Context) bool {
+	return abtestContextCacheFrom(ctx) != nil
 }
 
 // abtestContextCacheFrom returns the cache installed on ctx, or nil.
@@ -141,12 +168,58 @@ func (c *Client) AbtestContextFor(ctx context.Context, experimentHashID string, 
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	return cache.getOrCreateLocked(key, userAttrs)
+}
+
+// AbtestContextForUID returns an AbtestContext for experimentHashID from the
+// cache installed on ctx (see WithAbtestContextCache) without looking at user
+// attrs: when the cache already holds AbtestContexts this client built for
+// experimentHashID, it returns the one built first — whatever attrs that one
+// carries — and keeps returning it for the rest of the request. When it holds
+// none, the AbtestContext for (experimentHashID, empty attrs) is created and
+// cached, so a later AbtestContextFor(ctx, experimentHashID, nil) returns this
+// same one. It never issues an RPC itself.
+//
+// The returned AbtestContext may therefore carry the attrs of another read
+// point. Use AbtestContextForUID only for experiments that do not gate
+// enrollment on user attrs and group purely by uid ratio or whitelist; for
+// those the attrs do not change the result, so the read can borrow whatever
+// the request already fetched. Reads that depend on attrs must use
+// AbtestContextFor with their own attrs.
+//
+// AbtestContexts built by another Client are never returned. The ""/"0"
+// no-user short-circuit applies as with AbtestContextFor.
+//
+// Without a cache on ctx, AbtestContextForUID is NewAbtestContext(ctx,
+// experimentHashID, nil): a fresh AbtestContext per call.
+func (c *Client) AbtestContextForUID(ctx context.Context, experimentHashID string) *AbtestContext {
+	cache := abtestContextCacheFrom(ctx)
+	if cache == nil {
+		return c.NewAbtestContext(ctx, experimentHashID, nil)
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if abctx, ok := cache.firstByUID[abtestContextCacheUIDKey{owner: c, experimentHashID: experimentHashID}]; ok {
+		return abctx
+	}
+	return cache.getOrCreateLocked(abtestContextCacheKey{owner: c, experimentHashID: experimentHashID}, nil)
+}
+
+// getOrCreateLocked returns the entry for key, building it from userAttrs (the
+// attrs key.attrs was derived from) on first use. A new entry also becomes the
+// firstByUID entry of its (client, experimentHashID) when there is none yet.
+// The caller must hold cache.mu.
+func (cache *abtestContextCache) getOrCreateLocked(key abtestContextCacheKey, userAttrs map[string]any) *AbtestContext {
 	if abctx, ok := cache.entries[key]; ok {
 		return abctx
 	}
 	// Pure-create, no RPC: nothing under the lock blocks on I/O.
-	abctx := c.newAbtestContext(context.WithoutCancel(cache.installCtx), experimentHashID, maps.Clone(userAttrs), cache.traceID)
+	abctx := key.owner.newAbtestContext(context.WithoutCancel(cache.installCtx), key.experimentHashID, maps.Clone(userAttrs), cache.traceID)
 	cache.entries[key] = abctx
+	uidKey := abtestContextCacheUIDKey{owner: key.owner, experimentHashID: key.experimentHashID}
+	if _, ok := cache.firstByUID[uidKey]; !ok {
+		cache.firstByUID[uidKey] = abctx
+	}
 	return abctx
 }
 
