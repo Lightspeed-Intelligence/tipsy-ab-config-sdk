@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-06
+
 ### Added
 
 - **按 uid 取请求内的 `AbtestContext`**：`Client.abtest_context_for_uid(experiment_hash_id)`。

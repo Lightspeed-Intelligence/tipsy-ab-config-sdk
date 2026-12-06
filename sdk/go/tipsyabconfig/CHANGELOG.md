@@ -20,6 +20,8 @@ bump first, then an SDK tag bump.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-06
+
 ### Added
 
 - `(*Client).AbtestContextForUID(ctx, experimentHashID)`：只按 uid 向请求级 AbtestContext 缓存取
