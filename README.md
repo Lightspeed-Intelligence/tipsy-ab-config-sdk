@@ -15,8 +15,7 @@ Tipsy 配置中心与 A/B 实验平台的 SDK monorepo（GitHub 私有仓库）�
 | 共享 proto 源 | [`api/proto`](api/proto) | 随对应生成代码发布 |
 
 各模块独立发布。不要根据仓库根目录提交号推断 SDK 版本；请查看相应模块的
-`CHANGELOG.md`、release/tag 或包仓库元数据。当前仓库元数据记录的版本为 Go
-`v0.13.1`、Python `v0.14.1`、Java `v0.10.0`、Go proto `v0.7.0`。
+`CHANGELOG.md`、release/tag 或包仓库元数据。
 
 ## 选择接入方式
 
