@@ -79,7 +79,10 @@ if err != nil {
 
 同一请求里不同读取点要用不同条件时，在请求入口用 `WithAbtestContextCache(ctx)` 装一个
 AbtestContext 缓存，各读取点用 `client.AbtestContextFor(ctx, uid, attrs)` 取上下文：uid 和条件相同
-的读取共用同一个上下文。SDK 自带的 `Middleware` / `GinMiddleware` 已自动安装。三语言用法与规则见
+的读取共用同一个上下文。SDK 自带的 `Middleware` / `GinMiddleware` 已自动安装；只想装缓存、不在入口
+建上下文时用 `CacheMiddleware` / `GinCacheMiddleware`。只有 uid、不带条件的读取点用
+`client.AbtestContextForUID(ctx, uid)` 借用请求里这个 uid 最先建的上下文（只适用于不按条件准入、
+只按 uid 比例或白名单分组的实验）。三语言用法与规则见
 [集成手册](docs/usage-and-integration.md)「AbtestContext、prefetch 与 trace_id」一节。
 
 完整 Go 示例见 [`sdk/go/example/main.go`](sdk/go/example/main.go)。Python/Java 示例见各自
