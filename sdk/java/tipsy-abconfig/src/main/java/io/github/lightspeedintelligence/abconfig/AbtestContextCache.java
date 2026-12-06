@@ -118,6 +118,10 @@ public final class AbtestContextCache {
      */
     AbtestContext getOrCreateForUid(TipsyAbConfigClient client, String experimentHashId) {
         String uid = experimentHashId == null ? "" : experimentHashId;
+        // The index lookup and the get-or-create must stay in ONE critical
+        // section. Split in two, a concurrent getOrCreate(uid, attrs) could index
+        // its context between them, and this call would return the empty-attrs
+        // entry instead of the first-created one.
         synchronized (this) {
             AbtestContext first = firstByUid.get(new UidKey(client, uid));
             if (first != null) {
