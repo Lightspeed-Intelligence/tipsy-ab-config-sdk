@@ -263,11 +263,16 @@ app.add_middleware(
 )
 ```
 
-`trace_id_func(request)` may be sync or async. When it is omitted, returns
-`None` or `""`, or raises (logged at WARNING), the SDK generates a UUID; the
-request is served either way. A cache already installed on the current context
-is reused, and the cache is removed when the request ends. Handlers get their
-contexts with `abtest_context_for` / `abtest_context_for_uid`.
+`trace_id_func(request)` may be sync or async; passing one requires Starlette
+(the `fastapi` extra). When it is omitted, returns `None` or `""`, or raises
+(logged at WARNING), the SDK generates a UUID; the request is served either
+way. A cache already installed on the current context is reused; when the
+request ends the middleware removes only a cache it installed itself. Handlers
+get their contexts with `abtest_context_for` / `abtest_context_for_uid`.
+
+The middleware acts on HTTP requests only. In a WebSocket handler, install the
+cache yourself per message or per task with
+`with abtest_context_cache(trace_id=...):`.
 
 ## Compatibility and limitations
 

@@ -21,9 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **适用范围**：返回的 abctx 可能带着别的读取点的条件，只适用于不按条件准入、只按 uid 比例或
     白名单分组的实验；依赖条件的读取仍用 `abtest_context_for(uid, attrs)`。
 - **只装缓存的 ASGI 中间件**：`tipsy_ab_config.fastapi_middleware.AbtestContextCacheMiddleware(app, trace_id_func=None)`。
-  每个请求只装一个请求级缓存，请求结束后卸掉；已有缓存时沿用。它不调用 `user_provider`、不建
-  abctx、不设置 `abtest_ctx_var`、不预取，本身不发任何请求。处理函数里用 `abtest_context_for` /
-  `abtest_context_for_uid` 取到的 abctx 都来自这个缓存，带缓存的 trace id。
+  每个 HTTP 请求只装一个请求级缓存；已有缓存时沿用它，请求结束时只卸掉中间件自己装的那个。
+  它不调用 `user_provider`、不建 abctx、不设置 `abtest_ctx_var`、不预取，本身不发任何请求。
+  处理函数里用 `abtest_context_for` / `abtest_context_for_uid` 取到的 abctx 都来自这个缓存，
+  带缓存的 trace id。
   - trace id 来自 `trace_id_func(request)`，同步、异步函数都可以（返回值可等待时会 `await`）。
     没给函数、返回 `None` 或空串、或函数抛异常（记一条 WARNING）时由 SDK 生成 UUID v4，不会因此
     拒绝请求。

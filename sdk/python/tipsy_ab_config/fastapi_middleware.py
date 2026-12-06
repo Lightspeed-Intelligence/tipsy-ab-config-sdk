@@ -222,6 +222,10 @@ class AbtestContextCacheMiddleware:
     prefetches, so it issues no RPC. Handlers get their ctx from the cache
     with :meth:`Client.abtest_context_for` or
     :meth:`Client.abtest_context_for_uid`; both carry the cache's trace_id.
+
+    It acts on HTTP requests only: other scopes (websocket, lifespan) pass
+    through without a cache. A WebSocket handler that wants one installs it
+    itself, per message or per task, with ``with abtest_context_cache(...)``.
     """
 
     def __init__(
