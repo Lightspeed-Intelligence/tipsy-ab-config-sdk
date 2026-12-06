@@ -491,7 +491,7 @@ func (a ginAdapter) SetRequest(r *http.Request) { a.c.Request = r }
 func (a ginAdapter) Set(k string, v any)        { a.c.Set(k, v) }
 
 // trace id 存在 gin 的键值表里时，用闭包从 gc 取。
-r.Use(func(gc *gin.Context) {
+engine.Use(func(gc *gin.Context) {
 	tipsyabconfig.GinCacheMiddleware(ginAdapter{gc}, func(*http.Request) string {
 		return gc.GetString("trace")
 	})
@@ -538,6 +538,9 @@ server.createContext("/chat", HttpServerSupport.wrapCache(
   `X-Request-Id`，要用请求头就在函数里自己读。Python 的 `trace_id_func(request)` 收到 Starlette
   `Request`，返回值可等待时会被 `await`。Go 的这两个函数不属于某个 `Client`，WARN 记到
   `slog.Default()`。
+- **Python 只对 HTTP 请求生效**：`AbtestContextCacheMiddleware` 对 WebSocket 等非 `http` 的 scope
+  直接放行，不装缓存。WebSocket 处理函数里要用缓存，就自己用
+  `with abtest_context_cache(trace_id=...)` 按消息或按任务装。
 - **请求上原先已有缓存**：Go、Python 沿用它（连同已有的上下文和 trace id，函数给的 trace id 不生效）；
   Java `wrapCache` 每个请求新建缓存。
 - **请求结束后**：Python 复位 `ContextVar`（缓存是它装的才复位）；Java 在 `finally` 里
