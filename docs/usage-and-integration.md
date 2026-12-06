@@ -482,7 +482,14 @@ handler := tipsyabconfig.CacheMiddleware(func(r *http.Request) string {
 	return r.Header.Get("X-Trace-Id")
 })(mux)
 
-// gin：ginAdapter 是你自己的 GinLikeContext 适配，与 GinMiddleware 用的是同一个。
+// gin：*gin.Context 的 Request 是字段不是方法，不能直接当 GinLikeContext 传，
+// 要在自己的代码里包一层（SDK 不依赖 gin，所以不自带）：
+type ginAdapter struct{ c *gin.Context }
+
+func (a ginAdapter) Request() *http.Request     { return a.c.Request }
+func (a ginAdapter) SetRequest(r *http.Request) { a.c.Request = r }
+func (a ginAdapter) Set(k string, v any)        { a.c.Set(k, v) }
+
 // trace id 存在 gin 的键值表里时，用闭包从 gc 取。
 r.Use(func(gc *gin.Context) {
 	tipsyabconfig.GinCacheMiddleware(ginAdapter{gc}, func(*http.Request) string {

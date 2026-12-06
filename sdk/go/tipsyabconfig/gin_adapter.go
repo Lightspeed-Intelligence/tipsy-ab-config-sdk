@@ -91,8 +91,17 @@ func (c *Client) GinMiddleware(gc GinLikeContext, provider UserProvider, opts ..
 // CacheMiddleware for the traceID rules (nil func / empty result / panic ⇒
 // SDK-generated UUID) and for reuse of a cache already on the request.
 //
+// *gin.Context does not satisfy GinLikeContext by itself (Request is a field,
+// not a method), so wrap it in your glue:
+//
+//	type ginAdapter struct{ c *gin.Context }
+//
+//	func (a ginAdapter) Request() *http.Request     { return a.c.Request }
+//	func (a ginAdapter) SetRequest(r *http.Request) { a.c.Request = r }
+//	func (a ginAdapter) Set(k string, v any)        { a.c.Set(k, v) }
+//
 // traceID receives gc.Request(). When the trace id lives on the gin context
-// rather than on the request, close over the *gin.Context in your glue:
+// rather than on the request, close over the *gin.Context:
 //
 //	r.Use(func(gc *gin.Context) {
 //	    tipsyabconfig.GinCacheMiddleware(ginAdapter{gc}, func(*http.Request) string {
