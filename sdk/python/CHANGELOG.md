@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **按 uid 取请求内的 `AbtestContext`**：`Client.abtest_context_for_uid(experiment_hash_id)`。
+  装了请求级缓存（`abtest_context_cache` / `AbtestMiddleware` / `AbtestContextCacheMiddleware`）后：
+  - 缓存里已有同一 client、同一 uid 的 abctx 时，返回最先建的那个，不比较条件，之后每次调用都返回它；
+  - 没有时按 (uid, 空条件) 取或建，之后 `abtest_context_for(uid)` 和 `abtest_context_for_uid(uid)`
+    拿到的是同一个；
+  - 没装缓存时每次新建一个空条件的 abctx，与 `new_abtest_context(uid)` 相同。
+  - uid 为 `None` 按 `""` 处理；`""` 和 `"0"` 照旧不发实验请求。
+  - 同步处理函数在线程池里并发首次调用时，各线程拿到的也是同一个 abctx。
+  - **适用范围**：返回的 abctx 可能带着别的读取点的条件，只适用于不按条件准入、只按 uid 比例或
+    白名单分组的实验；依赖条件的读取仍用 `abtest_context_for(uid, attrs)`。
+- **只装缓存的 ASGI 中间件**：`tipsy_ab_config.fastapi_middleware.AbtestContextCacheMiddleware(app, trace_id_func=None)`。
+  每个请求只装一个请求级缓存，请求结束后卸掉；已有缓存时沿用。它不调用 `user_provider`、不建
+  abctx、不设置 `abtest_ctx_var`、不预取，本身不发任何请求。处理函数里用 `abtest_context_for` /
+  `abtest_context_for_uid` 取到的 abctx 都来自这个缓存，带缓存的 trace id。
+  - trace id 来自 `trace_id_func(request)`，同步、异步函数都可以（返回值可等待时会 `await`）。
+    没给函数、返回 `None` 或空串、或函数抛异常（记一条 WARNING）时由 SDK 生成 UUID v4，不会因此
+    拒绝请求。
+
 ## [0.18.0] - 2026-12-02
 
 ### Added

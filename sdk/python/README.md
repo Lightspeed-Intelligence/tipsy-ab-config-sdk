@@ -236,6 +236,39 @@ Outside the middleware, install the cache per request or task with
 `with abtest_context_cache(trace_id=...):`. Without a cache,
 `abtest_context_for` creates a fresh context on every call.
 
+A read site that only knows the uid, not the attributes of the other read
+sites, can ask for the request's context by uid alone:
+
+```python
+ctx = client.abtest_context_for_uid(uid)
+```
+
+It returns the context that was created first for this uid in the request's
+cache, whatever attributes that one carries; if there is none yet, it creates
+the one for `(uid, no attributes)`. Without a cache it creates a fresh context
+without attributes on every call. Because the returned context may carry
+another read site's attributes, use it only for experiments that do not admit
+users by attributes, i.e. that assign groups by uid percentage or whitelist
+alone.
+
+To install only the cache, without a user provider, a stored `AbtestContext`
+or prefetching, use `AbtestContextCacheMiddleware`:
+
+```python
+from tipsy_ab_config.fastapi_middleware import AbtestContextCacheMiddleware
+
+app.add_middleware(
+    AbtestContextCacheMiddleware,
+    trace_id_func=lambda request: request.headers.get("X-Trace-Id"),
+)
+```
+
+`trace_id_func(request)` may be sync or async. When it is omitted, returns
+`None` or `""`, or raises (logged at WARNING), the SDK generates a UUID; the
+request is served either way. A cache already installed on the current context
+is reused, and the cache is removed when the request ends. Handlers get their
+contexts with `abtest_context_for` / `abtest_context_for_uid`.
+
 ## Compatibility and limitations
 
 - Python 3.10–3.13.

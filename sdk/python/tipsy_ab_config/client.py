@@ -20,6 +20,9 @@ Mirrors ``sdk/go/tipsyabconfig/sdk.go`` with asyncio semantics:
   request-scoped ``AbtestContextCache`` (``abtest_context_cache``), so read
   sites with wire-equal attrs share one ctx; with no cache installed it is
   ``new_abtest_context``.
+- ``Client.abtest_context_for_uid`` returns the ctx created first for a uid in
+  that cache, whatever attrs it was created with (for experiments that bucket
+  by uid only).
 - ``Client.get_experiment_result`` is the thin client that exposes every
   wire parameter (namespace / user_info / layer_ids / type / display).
   New integrations explicitly select ``EXPERIMENT_TYPE_CONFIG_VERSION``;
@@ -1368,7 +1371,39 @@ class Client:
         key = (self, uid, _abctx_cache_attrs_key(attrs))
         return cache._get_or_create(
             key,
+            (self, uid),
             lambda: self.new_abtest_context(uid, attrs, trace_id=cache.trace_id),
+        )
+
+    def abtest_context_for_uid(self, experiment_hash_id: str) -> AbtestContext:
+        """Return the request's AbtestContext for this uid, ignoring attrs
+        (no RPC).
+
+        Looks up the same :class:`AbtestContextCache` as
+        :meth:`abtest_context_for`:
+
+        - if the cache already holds ctxs of this client for
+          ``experiment_hash_id``, the one created FIRST is returned, whatever
+          attrs it was created with, and every later call keeps returning it;
+        - otherwise the ctx for ``(experiment_hash_id, no attrs)`` is fetched
+          or created, exactly as ``abtest_context_for(experiment_hash_id)``
+          would, so both return that same ctx from then on;
+        - with no cache installed every call creates a fresh ctx without
+          attrs, exactly like ``new_abtest_context(experiment_hash_id)``.
+
+        The returned ctx may therefore carry the attrs of another read site.
+        Use this ONLY for experiments that do not admit users by attrs, i.e.
+        that assign groups by uid percentage or whitelist alone; for anything
+        that depends on attrs, call :meth:`abtest_context_for` with them.
+        """
+        cache = _abctx_cache_var.get()
+        if cache is None:
+            return self.new_abtest_context(experiment_hash_id)
+        uid = experiment_hash_id if experiment_hash_id is not None else ""
+        return cache._get_or_create_for_uid(
+            (self, uid),
+            (self, uid, _abctx_cache_attrs_key(None)),
+            lambda: self.new_abtest_context(uid, trace_id=cache.trace_id),
         )
 
     @asynccontextmanager
