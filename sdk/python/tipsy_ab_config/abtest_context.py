@@ -33,8 +33,10 @@ an :class:`AbtestContextCache` on a second ContextVar, and
 :meth:`Client.abtest_context_for` returns ONE AbtestContext per
 ``(client, uid, wire-equal attrs)`` within it, so read sites that pass the same
 uid + attrs share the per-ns memo (at most one RPC per ns), while different
-attrs get their own ctx. The cache has no size limit: install it per request
-or per task, never on a long-lived context.
+attrs get their own ctx. :meth:`Client.abtest_context_for_uid` ignores attrs:
+it returns the ctx created FIRST for ``(client, uid)`` in that cache. The cache
+has no size limit: install it per request or per task, never on a long-lived
+context.
 """
 
 from __future__ import annotations
@@ -350,18 +352,25 @@ class AbtestContextCache:
     their wire encoding (what ``GetExperimentResult`` would send). Every ctx
     created through one cache carries the cache's ``trace_id``.
 
+    The cache also remembers, per ``(client, experiment_hash_id)``, the ctx
+    that was created first; :meth:`Client.abtest_context_for_uid` returns that
+    one whatever attrs it was created with.
+
     asyncio child tasks copy the current context, so they see the SAME cache
     object and share its entries. There is no size limit and no eviction: a
     request only ever sees a handful of uid + attrs combinations, but a cache
     left on a long-lived context grows forever.
     """
 
-    __slots__ = ("_entries", "_trace_id")
+    __slots__ = ("_entries", "_first_by_uid", "_trace_id")
 
     def __init__(self, trace_id: Optional[str] = None) -> None:
         # Same rule as AbtestContext: None / "" ⇒ fresh UUID v4.
         self._trace_id: str = trace_id if trace_id else str(uuid.uuid4())
         self._entries: Dict[Hashable, AbtestContext] = {}
+        # (client, uid) → the ctx created first for that pair. Entries are
+        # never removed, so neither is this index.
+        self._first_by_uid: Dict[Hashable, AbtestContext] = {}
 
     @property
     def trace_id(self) -> str:
@@ -369,9 +378,15 @@ class AbtestContextCache:
         return self._trace_id
 
     def _get_or_create(
-        self, key: Hashable, create: Callable[[], AbtestContext]
+        self,
+        key: Hashable,
+        uid_key: Hashable,
+        create: Callable[[], AbtestContext],
     ) -> AbtestContext:
         """Return the ctx stored under ``key``, creating it on first use.
+
+        A newly created ctx also becomes the first-created ctx of ``uid_key``
+        (its ``(client, uid)``) unless that pair already has one.
 
         Crosses no ``await`` (``create`` only constructs a ctx, no RPC), so it
         is atomic on the event loop. ``dict.setdefault`` additionally keeps
@@ -380,6 +395,29 @@ class AbtestContextCache:
         ctx = self._entries.get(key)
         if ctx is None:
             ctx = self._entries.setdefault(key, create())
+            # Index the ctx that is actually stored (setdefault's return), not
+            # the one create() built: another thread may have stored first.
+            self._first_by_uid.setdefault(uid_key, ctx)
+        return ctx
+
+    def _get_or_create_for_uid(
+        self,
+        uid_key: Hashable,
+        key: Hashable,
+        create: Callable[[], AbtestContext],
+    ) -> AbtestContext:
+        """Return the first-created ctx of ``uid_key``.
+
+        When the pair has none yet, get or create the ctx under ``key`` (the
+        empty-attrs key) and index it. The return value always comes from the
+        index, never straight from the entry just created, so worker threads
+        racing on the first access all get the same ctx.
+        """
+        ctx = self._first_by_uid.get(uid_key)
+        if ctx is None:
+            ctx = self._first_by_uid.setdefault(
+                uid_key, self._get_or_create(key, uid_key, create)
+            )
         return ctx
 
 
@@ -432,10 +470,12 @@ def abtest_context_cache(*, trace_id: Optional[str] = None) -> _AbctxCacheScope:
     None / "" ⇒ fresh UUID v4), installed, and removed again on exit.
 
     Inside the block :meth:`Client.abtest_context_for` returns one
-    AbtestContext per client + uid + wire-equal attrs. Install per request or
-    per task: tasks spawned inside the block inherit the cache, so a
-    background task that outlives the request keeps using (and growing) it —
-    give such tasks a fresh context or use :meth:`Client.new_abtest_context`.
+    AbtestContext per client + uid + wire-equal attrs, and
+    :meth:`Client.abtest_context_for_uid` returns the one created first for
+    client + uid. Install per request or per task: tasks spawned inside the
+    block inherit the cache, so a background task that outlives the request
+    keeps using (and growing) it — give such tasks a fresh context or use
+    :meth:`Client.new_abtest_context`.
     """
     return _AbctxCacheScope(trace_id)
 

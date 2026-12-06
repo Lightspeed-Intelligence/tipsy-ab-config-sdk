@@ -111,6 +111,15 @@ attrs get separate contexts and separate experiment calls (the SDK never merges
 attrs). A `null` cache creates a fresh context on every call. The cache has no
 size limit, so scope it to one request or task.
 
+A read site that knows the user id but not the attrs other sites of the request
+use can call `client.abtestContextForUid(cache, userId)`. It does not compare
+attrs: when the cache already holds contexts for that user id it returns the
+one created first (the same one on every call); otherwise it gets or creates
+the context for that user id with empty attrs. A `null` cache creates a fresh
+empty-attrs context on every call. The returned context may carry another read
+site's attrs, so use it only for experiments that do not admit users by attrs
+and group purely by user-id ratio or whitelist.
+
 Namespace resolution is explicit namespace, then `Config.defaultNamespace`,
 then `PROJECT_DEFAULT_NAMESPACE`. A missing default raises
 `NamespaceRequiredException`; a namespace not included in `Config.namespaces`
@@ -214,7 +223,12 @@ The optional `.web` package provides:
   `AbtestContextCache`. It does not propagate across executor fan-out.
 - `HttpServerSupport`, helpers for JDK `com.sun.net.httpserver`, including trace
   extraction and a wrapper that creates a per-request cache, takes the request
-  context from it, and clears both afterwards.
+  context from it, and clears both afterwards. `wrapCache(traceId, next)` is
+  the cache-only form: it binds a new `AbtestContextCache` per request (trace
+  id from the given function, or a generated UUID when the function is `null`,
+  returns `null` or an empty string, or throws) and clears it afterwards. It
+  resolves no user and creates no context; the handler takes contexts with
+  `abtestContextFor` / `abtestContextForUid` from `AbtestContextHolder.getCache()`.
 
 Read a holder value once at the boundary and explicitly pass it to fan-out
 work. The SDK does not provide Servlet filters, Spring auto-configuration, or a

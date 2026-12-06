@@ -20,6 +20,30 @@ bump first, then an SDK tag bump.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-06
+
+### Added
+
+- `(*Client).AbtestContextForUID(ctx, experimentHashID)`：只按 uid 向请求级 AbtestContext 缓存取
+  上下文，不比较条件。缓存里已有本 client 为这个 uid 建的上下文时，返回最先建的那个（不管它带什么
+  条件），同一请求内之后每次调用都返回它，不新建、不发请求；没有时按「uid + 空条件」建一个并放进
+  缓存，之后 `AbtestContextFor(ctx, uid, nil)` 拿到的也是它；ctx 上没有缓存时与
+  `NewAbtestContext(ctx, uid, nil)` 相同，每次新建。别的 client 建的上下文不会被返回；uid 为 `""` /
+  `"0"` 时照旧不发实验请求。
+  - 返回的上下文可能带着别的读取点的条件，所以只适用于不按条件准入、只按 uid 比例或白名单分组的
+    实验；按条件准入的实验仍用 `AbtestContextFor` 并传自己的条件。
+- `HasAbtestContextCache(ctx)`：ctx（或它的上游 ctx）上装了 AbtestContext 缓存时返回 `true`，没装
+  或 ctx 为 `nil` 时返回 `false`，不建任何东西。
+- 只装缓存的中间件 `CacheMiddleware(traceID)`（net/http）和 `GinCacheMiddleware(gc, traceID)`
+  （gin 形态，沿用 `GinLikeContext`）：只在请求 ctx 上装一个 AbtestContext 缓存，然后调用下一个
+  处理器；不调用 `UserProvider`，不建 `AbtestContext`，不往请求上挂上下文（`GinCacheMiddleware`
+  也不设 `"abtest_ctx"`），不预取，不发请求。处理函数里用 `AbtestContextFor` /
+  `AbtestContextForUID` 取到的上下文都来自这个缓存，带它的 trace id。
+  - trace id 由 `traceID func(*http.Request) string` 给出；函数为 `nil`、返回空串或 panic 时由 SDK
+    生成 UUID，请求照常处理，panic 记一条 WARN（两个函数都是包级函数，不属于某个 `Client`，日志
+    记到 `slog.Default()`）。不读 `X-Trace-Id` / `X-Request-Id`，要用请求头就在函数里自己读。
+  - 请求上原先已有缓存时沿用它，连同已有的上下文和 trace id，函数给的 trace id 不生效。
+
 ## [0.18.0] - 2026-12-02
 
 ### Added

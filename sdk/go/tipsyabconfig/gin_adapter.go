@@ -6,15 +6,24 @@ import "net/http"
 // needs. We keep it as an interface so callers can use the SDK with gin
 // without forcing every consumer to depend on the gin module.
 //
+// *gin.Context does not satisfy it by itself (Request is a field, not a
+// method), so wrap it in your glue:
+//
+//	type ginAdapter struct{ c *gin.Context }
+//
+//	func (a ginAdapter) Request() *http.Request     { return a.c.Request }
+//	func (a ginAdapter) SetRequest(r *http.Request) { a.c.Request = r }
+//	func (a ginAdapter) Set(k string, v any)        { a.c.Set(k, v) }
+//
 // To wire gin in your service:
 //
-//	r := gin.New()
-//	r.Use(func(gc *gin.Context) {
-//	    sdk.GinMiddleware(gc, userProvider)
+//	engine := gin.New()
+//	engine.Use(func(gc *gin.Context) {
+//	    sdk.GinMiddleware(ginAdapter{gc}, userProvider)
 //	    gc.Next()
 //	})
 //
-// where userProvider is your UserProvider.
+// where sdk is your *Client and userProvider is your UserProvider.
 type GinLikeContext interface {
 	Request() *http.Request
 	SetRequest(*http.Request)
@@ -82,4 +91,37 @@ func (c *Client) GinMiddleware(gc GinLikeContext, provider UserProvider, opts ..
 	}
 	gc.Set("abtest_ctx", abctx)
 	gc.SetRequest(req.WithContext(WithAbtestContext(ctx, abctx)))
+}
+
+// GinCacheMiddleware is the adapter form of CacheMiddleware for gin-shaped
+// contexts: it only installs an AbtestContext cache on the request ctx and
+// sets the request back via gc.SetRequest. It takes no UserProvider, builds no
+// AbtestContext, does not gc.Set("abtest_ctx", ...) and issues no RPC. See
+// CacheMiddleware for the traceID rules (nil func / empty result / panic ⇒
+// SDK-generated UUID) and for reuse of a cache already on the request.
+//
+// Pass the same adapter as for GinMiddleware (ginAdapter in the GinLikeContext
+// doc). traceID receives gc.Request(). When the trace id lives on the gin
+// context rather than on the request, close over the *gin.Context:
+//
+//	engine.Use(func(gc *gin.Context) {
+//	    tipsyabconfig.GinCacheMiddleware(ginAdapter{gc}, func(*http.Request) string {
+//	        return gc.GetString("trace")
+//	    })
+//	    gc.Next()
+//	})
+//
+// As with GinMiddleware, handlers must pass c.Request.Context() (not the
+// *gin.Context itself) to AbtestContextFor / AbtestContextForUID /
+// HasAbtestContextCache, or enable gin's ContextWithFallback.
+func GinCacheMiddleware(gc GinLikeContext, traceID func(*http.Request) string) {
+	if gc == nil {
+		return
+	}
+	req := gc.Request()
+	if req == nil {
+		return
+	}
+	ctx := WithAbtestContextCacheTraceID(req.Context(), cacheMiddlewareTraceID(traceID, req))
+	gc.SetRequest(req.WithContext(ctx))
 }

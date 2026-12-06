@@ -22,6 +22,11 @@ import java.util.UUID;
  * with different attrs get separate contexts and issue their own RPCs; the SDK
  * never merges attrs.
  *
+ * <p>The cache also remembers, per client and {@code experimentHashId}, the
+ * context it created FIRST for that pair;
+ * {@link TipsyAbConfigClient#abtestContextForUid(AbtestContextCache, String)}
+ * returns that one without comparing attrs.
+ *
  * <p>"Equivalent attrs" is judged by what is sent on the wire, using the same
  * per-value encoding as the RPC (see
  * {@link TipsyAbConfigClient#newAbtestContext(String, Map)} for the supported types):
@@ -53,6 +58,14 @@ public final class AbtestContextCache {
      * every read/insert, matching {@link AbtestContext}'s locking style.
      */
     private final Map<Key, AbtestContext> contexts = new HashMap<>();
+
+    /**
+     * (client, uid) &rarr; the context created FIRST for that pair. Written only
+     * when a new entry goes into {@link #contexts} and the pair has no index yet
+     * (never overwritten; the cache never removes entries, so neither does the
+     * index). Guarded by {@code synchronized(this)} like {@link #contexts}.
+     */
+    private final Map<UidKey, AbtestContext> firstByUid = new HashMap<>();
 
     /** Creates a cache whose contexts share a freshly generated UUID trace id. */
     public AbtestContextCache() {
@@ -91,8 +104,30 @@ public final class AbtestContextCache {
                 Map<String, Object> copy = attrs == null ? null : new HashMap<>(attrs);
                 abctx = client.newAbtestContextInternal(uid, copy, traceId);
                 contexts.put(key, abctx);
+                firstByUid.putIfAbsent(new UidKey(client, uid), abctx);
             }
             return abctx;
+        }
+    }
+
+    /**
+     * Returns the context created first for {@code (client, experimentHashId)}
+     * regardless of its attrs; when the cache holds none for that pair, gets or
+     * creates the one for {@code (client, experimentHashId, empty attrs)} exactly
+     * like {@link #getOrCreate}. No RPC is issued inside the critical section.
+     */
+    AbtestContext getOrCreateForUid(TipsyAbConfigClient client, String experimentHashId) {
+        String uid = experimentHashId == null ? "" : experimentHashId;
+        // The index lookup and the get-or-create must stay in ONE critical
+        // section. Split in two, a concurrent getOrCreate(uid, attrs) could index
+        // its context between them, and this call would return the empty-attrs
+        // entry instead of the first-created one.
+        synchronized (this) {
+            AbtestContext first = firstByUid.get(new UidKey(client, uid));
+            if (first != null) {
+                return first;
+            }
+            return getOrCreate(client, uid, null);
         }
     }
 
@@ -158,6 +193,35 @@ public final class AbtestContextCache {
                 return false;
             }
             return client == k.client && uid.equals(k.uid) && attrs.equals(k.attrs);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
+
+    /** Index key: the owning client by identity and the uid. */
+    private static final class UidKey {
+        private final TipsyAbConfigClient client;
+        private final String uid;
+        private final int hash;
+
+        UidKey(TipsyAbConfigClient client, String uid) {
+            this.client = client;
+            this.uid = uid;
+            this.hash = 31 * System.identityHashCode(client) + uid.hashCode();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof UidKey k)) {
+                return false;
+            }
+            return client == k.client && uid.equals(k.uid);
         }
 
         @Override

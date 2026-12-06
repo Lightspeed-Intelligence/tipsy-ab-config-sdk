@@ -19,6 +19,8 @@ This package mirrors the Go SDK 1:1:
   :class:`~tipsy_ab_config.abtest_context.AbtestContextCache`;
   :func:`Client.abtest_context_for` then returns one AbtestContext per
   uid + wire-equal attrs within it, so read sites share the per-ns memo.
+  :func:`Client.abtest_context_for_uid` returns the one created first for a
+  uid, whatever its attrs.
 - :func:`Client.get_experiment_result` exposes the full wire request
   (namespace / user_info / layer_ids / type / display). New integrations should
   explicitly select ``EXPERIMENT_TYPE_CONFIG_VERSION``; ``custom_params`` is
@@ -26,7 +28,9 @@ This package mirrors the Go SDK 1:1:
   with custom retired treat 0 as CONFIG_VERSION, reject 2, and return config only for
   ALL. Older servers retain historical custom behavior.
 - :class:`tipsy_ab_config.fastapi_middleware.AbtestMiddleware` wires the
-  AbtestContext into ``contextvars`` for FastAPI / Starlette apps.
+  AbtestContext into ``contextvars`` for FastAPI / Starlette apps;
+  :class:`tipsy_ab_config.fastapi_middleware.AbtestContextCacheMiddleware`
+  installs only the request-scoped cache.
 
 All gRPC traffic is JWT-authenticated via a Bearer token (or async token
 provider).  The SDK never talks to the database; everything goes through
@@ -49,7 +53,7 @@ from .abtest_context import (
 )
 from .client import Client, init, Config
 
-__version__ = "0.18.0"
+__version__ = "0.19.0"
 
 __all__ = [
     "AbtestContext",

@@ -7,6 +7,7 @@ import io.github.lightspeedintelligence.abconfig.AbtestContextCache;
 import io.github.lightspeedintelligence.abconfig.TipsyAbConfigClient;
 import io.github.lightspeedintelligence.abconfig.UserInfo;
 import java.util.UUID;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,12 +27,13 @@ import org.slf4j.LoggerFactory;
  * construct the context yourself via
  * {@link TipsyAbConfigClient#newAbtestContext(String, java.util.Map, String)}.
  *
- * <p><b>FAN-OUT WARNING.</b> {@link #wrap} exposes the per-request context (and
- * its {@link io.github.lightspeedintelligence.abconfig.AbtestContextCache}) via
- * the {@link AbtestContextHolder} {@code ThreadLocal}, which does NOT propagate
- * across virtual-thread / executor fan-out (see {@link AbtestContextHolder}).
- * Use it only when the handler does its config reads on the same thread the
- * {@code HttpServer} dispatched. For fan-out shapes, read the context off the
+ * <p><b>FAN-OUT WARNING.</b> {@link #wrap} exposes the per-request context and
+ * its {@link io.github.lightspeedintelligence.abconfig.AbtestContextCache}, and
+ * {@link #wrapCache} the cache alone, via the {@link AbtestContextHolder}
+ * {@code ThreadLocal}, which does NOT propagate across virtual-thread /
+ * executor fan-out (see {@link AbtestContextHolder}). Use them only when the
+ * handler does its config reads on the same thread the {@code HttpServer}
+ * dispatched. For fan-out shapes, read the context (or the cache) off the
  * holder ONCE at the top of the handler and pass it explicitly into every
  * downstream call.
  *
@@ -164,6 +166,73 @@ public final class HttpServerSupport {
                 AbtestContextHolder.clear();
             }
         };
+    }
+
+    /**
+     * Wraps {@code next} so that, at the HTTP edge, the SDK only installs an
+     * empty per-request {@link AbtestContextCache}: it
+     *
+     * <ol>
+     *   <li>asks {@code traceId} for the request's trace id (a {@code null}
+     *       function, a {@code null} / empty return, or a thrown exception — the
+     *       throw is logged at WARN — makes the SDK generate a fresh UUID; the
+     *       request is never rejected over its trace id);</li>
+     *   <li>creates a NEW {@link AbtestContextCache} carrying that trace id and
+     *       binds it via {@link AbtestContextHolder#setCache}, replacing any
+     *       cache already bound to the thread;</li>
+     *   <li>invokes {@code next.handle}, then {@link AbtestContextHolder#clear()}
+     *       in a {@code finally} block.</li>
+     * </ol>
+     *
+     * <p>Unlike {@link #wrap} it takes no client and no
+     * {@link AbtestUserProvider}: it creates no {@link AbtestContext}, never
+     * calls {@link AbtestContextHolder#set}, and issues no RPC. The handler
+     * takes its contexts from the cache where it knows the user:
+     * {@code client.abtestContextFor(AbtestContextHolder.getCache(), uid, attrs)}
+     * or {@code client.abtestContextForUid(AbtestContextHolder.getCache(), uid)};
+     * all of them carry the cache's trace id.
+     *
+     * <p><b>FAN-OUT WARNING.</b> Same as {@link #wrap}: the cache is bound on a
+     * {@link ThreadLocal} and is only visible on the dispatching thread. Read it
+     * off the holder once at the top of {@code next} and pass it explicitly to
+     * fanned-out work.
+     *
+     * @param traceId returns the trace id for an exchange (may be {@code null}
+     *                &rArr; always a generated UUID)
+     * @param next    the wrapped handler
+     * @return a handler that binds a per-request {@link AbtestContextCache}
+     * @throws NullPointerException if {@code next} is {@code null}
+     */
+    public static HttpHandler wrapCache(Function<HttpExchange, String> traceId, HttpHandler next) {
+        if (next == null) {
+            throw new NullPointerException("next");
+        }
+        return exchange -> {
+            AbtestContextHolder.setCache(new AbtestContextCache(resolveTraceId(traceId, exchange)));
+            try {
+                next.handle(exchange);
+            } finally {
+                AbtestContextHolder.clear();
+            }
+        };
+    }
+
+    /**
+     * Returns {@code traceId}'s value for {@code exchange}, or {@code null} —
+     * which {@link AbtestContextCache#AbtestContextCache(String)} replaces with a
+     * fresh UUID, as it does an empty string — when the function is absent or
+     * throws (the throw is logged at WARN).
+     */
+    private static String resolveTraceId(Function<HttpExchange, String> traceId, HttpExchange exchange) {
+        if (traceId == null) {
+            return null;
+        }
+        try {
+            return traceId.apply(exchange);
+        } catch (Exception e) {
+            LOG.warn("tipsyabconfig: trace id function failed; generating a trace id", e);
+            return null;
+        }
     }
 
     /**

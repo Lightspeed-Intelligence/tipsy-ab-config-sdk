@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-06
+
+### Added
+
+- **按 uid 取 `AbtestContext`**：`TipsyAbConfigClient.abtestContextForUid(cache, experimentHashId)`。
+  给只知道 uid、不知道同请求其他读取点用了什么条件的读取点用，不比较条件：
+  - 缓存里已有本 client 为这个 experimentHashId 建的 `AbtestContext` 时，返回最先建的那个（多次调用都是它），
+    不新建、不发请求；
+  - 没有时按（experimentHashId，空条件）取或建，规则同 `abtestContextFor(cache, experimentHashId, null)`；
+    之后空条件的 `abtestContextFor` 和 `abtestContextForUid` 都返回这一个；
+  - `cache` 为 `null` 时每次新建一个空条件的 `AbtestContext`，与 `newAbtestContext(experimentHashId, null)` 相同；
+  - `null` 的 experimentHashId 先归一成 `""`；`""` / `"0"` 照旧不发请求；两个 client 共用一个缓存时互不返回对方的。
+  - **适用范围**：返回的 `AbtestContext` 可能带着别的读取点的条件。只适用于不按条件准入、只按 uid 比例或白名单
+    分组的实验；按条件准入的实验请继续用 `abtestContextFor` 并传对条件。
+- **只装缓存的包装器**：`HttpServerSupport.wrapCache(Function<HttpExchange, String> traceId, HttpHandler next)`。
+  每个请求新建一个 `AbtestContextCache` 绑定到 `AbtestContextHolder.getCache()`，`finally` 里
+  `AbtestContextHolder.clear()`。trace id 取 `traceId` 函数的返回值；函数为 `null`、返回 `null` 或空串、
+  或抛异常（记一条 WARN）时由 SDK 生成 UUID，不因此拒绝请求。它不需要 client 和 `AbtestUserProvider`：
+  不建 `AbtestContext`、不调用 `AbtestContextHolder.set`、不发请求；handler 里用
+  `abtestContextFor` / `abtestContextForUid` 从这个缓存取。
+
 ## [0.14.0] - 2026-12-02
 
 ### Added

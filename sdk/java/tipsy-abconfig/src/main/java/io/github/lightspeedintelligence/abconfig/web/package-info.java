@@ -18,8 +18,8 @@
  *       across virtual-thread / executor fan-out</b>; see its Javadoc.</li>
  *   <li>{@link io.github.lightspeedintelligence.abconfig.web.HttpServerSupport} — thin helpers for the JDK
  *       built-in {@code com.sun.net.httpserver.HttpServer} (trace-id extraction +
- *       a handler wrapper binding a per-request cache and context). Same fan-out
- *       caveat.</li>
+ *       a handler wrapper binding a per-request cache and context, or the
+ *       cache alone). Same fan-out caveat.</li>
  * </ul>
  *
  * <p>Deliberately NOT provided (design 01 / 06): servlet {@code Filter}, Spring

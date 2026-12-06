@@ -42,9 +42,9 @@ namespace 至多拉取一次。创建上下文本身不发 RPC；可显式 prefe
 
 | 模块 | 发布标识/坐标 | 当前仓库元数据 |
 |---|---|---|
-| Go | module path + `sdk/go/tipsyabconfig/vX.Y.Z` tag | `v0.18.0` |
-| Python | `python-sdk/vX.Y.Z` / `tipsy-ab-config` | `v0.18.0` |
-| Java | `io.github.lightspeed-intelligence:tipsy-abconfig` | `v0.14.0` |
+| Go | module path + `sdk/go/tipsyabconfig/vX.Y.Z` tag | `v0.19.0` |
+| Python | `python-sdk/vX.Y.Z` / `tipsy-ab-config` | `v0.19.0` |
+| Java | `io.github.lightspeed-intelligence:tipsy-abconfig` | `v0.15.0` |
 | Go proto | `api/gen/go/vX.Y.Z` | `v0.8.0` |
 
 版本入口：
@@ -58,7 +58,7 @@ Go：仓库为私有，`go get` 需要 `GOPRIVATE` 和能读取本仓库的 git 
 
 ```bash
 go env -w GOPRIVATE='github.com/Lightspeed-Intelligence/*'
-go get github.com/Lightspeed-Intelligence/tipsy-ab-config-sdk/sdk/go/tipsyabconfig@v0.18.0
+go get github.com/Lightspeed-Intelligence/tipsy-ab-config-sdk/sdk/go/tipsyabconfig@v0.19.0
 ```
 
 构建环境的凭证要求：
@@ -413,6 +413,140 @@ String value = client.getConfig(abctx, "my-app", "feature_x", "off");
   Python 在请求里 `create_task` 起的长期任务）会一直沿用请求的缓存，条目只增不减、实验结果不刷新；
   这类任务要用全新的 ctx / 上下文（Go 从 `context.Background()` 起，需要时在它上面装缓存；在已带缓存的
   ctx 上再装不会换新），或直接用 `NewAbtestContext`（Python `new_abtest_context`）。
+
+#### 只按 uid 取上下文（`AbtestContextForUID`）
+
+有的读取点只有 uid，拿不到别的读取点用的条件（例如同一请求里，主链路已经带条件读过某个
+namespace，另一处只想读同一个 namespace 里的 key）。这类读取用 `AbtestContextForUID` 向请求缓存
+借一个上下文，不比较条件：
+
+| | Go | Python | Java |
+|---|---|---|---|
+| 按 uid 取 | `client.AbtestContextForUID(ctx, uid)` | `client.abtest_context_for_uid(uid)` | `client.abtestContextForUid(cache, uid)` |
+
+```go
+abctx := client.AbtestContextForUID(ctx, uid) // gin handler 里传 c.Request.Context()
+value, err := client.GetConfig(ctx, abctx, "my-app", "feature_x", "off")
+```
+
+```python
+ctx = client.abtest_context_for_uid("user-123")
+value = await client.get_config(ctx, "my-app", "feature_x", "off")
+```
+
+```java
+AbtestContext abctx = client.abtestContextForUid(cache, "user-123"); // cache 为 null 时每次新建
+String value = client.getConfig(abctx, "my-app", "feature_x", "off");
+```
+
+> **适用约束**：返回的上下文可能带着别的读取点的条件，实验请求就是按那份条件发出的。所以它只适用于
+> **不按条件准入、只按 uid 比例或白名单分组**的实验：这类实验的分组结果与条件无关，借哪个上下文
+> 结果都一样。按条件准入的实验必须用 `AbtestContextFor`（`abtest_context_for` /
+> `abtestContextFor`）并传自己的条件。
+
+规则：
+
+- **缓存里已有这个 uid 的上下文**（本 client 建的）：返回最先建的那个，不管它带什么条件；同一请求内
+  之后每次调用都返回它，后来为这个 uid 再建的上下文（包括空条件的）不会顶替它。不新建，不发请求。
+- **缓存里没有这个 uid 的上下文**：按「uid + 空条件」建一个并放进缓存；之后以空条件调用
+  `AbtestContextFor`，或再次调用 `AbtestContextForUID`，拿到的都是它。并发的首次调用拿到同一个。
+- **没装缓存**（Java 传 `null`）：每次新建一个空条件的上下文，与 `NewAbtestContext(ctx, uid, nil)`
+  （`new_abtest_context(uid)` / `newAbtestContext(uid, null)`）相同，不报错。
+- **client 隔离**：别的 client 在同一个缓存里为这个 uid 建的上下文不会被返回。
+- **无身份 uid**：uid 为 `""` 或 `"0"` 时，返回的上下文读取时不发实验请求，与现有的无身份短路一致；
+  Python 的 `None`、Java 的 `null` 先当作 `""`。
+- **Go：判断 ctx 上有没有缓存**：`tipsyabconfig.HasAbtestContextCache(ctx)` 在 ctx（或它的上游 ctx）
+  装了缓存时返回 `true`，没装或 ctx 为 `nil` 时返回 `false`，不建任何东西。没有缓存时想走另一条
+  路（例如用 `NewAbtestContextWithTraceID` 带上业务 trace id）可以先用它判断。
+
+#### 只装缓存的中间件
+
+`Middleware` / `GinMiddleware`、`AbtestMiddleware`、`HttpServerSupport.wrap` 要一个 `UserProvider`，
+在入口就建好上下文。uid 要到处理函数里才知道，或者 trace id 不在请求头上时，改用只装缓存的中间件：
+它只在请求上装一个空缓存，然后调用下一个处理器。它不调用 `UserProvider`，不建上下文，不往请求上
+挂上下文，不预取，不发请求。处理函数里用 `AbtestContextFor` / `AbtestContextForUID` 取上下文，它们
+都来自这个缓存，带它的 trace id。
+
+| | Go | Python | Java |
+|---|---|---|---|
+| net/http | `CacheMiddleware(traceID)` | — | — |
+| gin 形态 | `GinCacheMiddleware(gc, traceID)` | — | — |
+| ASGI / FastAPI | — | `AbtestContextCacheMiddleware(app, trace_id_func=None)` | — |
+| JDK HttpServer | — | — | `HttpServerSupport.wrapCache(traceId, next)` |
+
+Go（两个都是包级函数，`traceID` 的类型是 `func(*http.Request) string`）：
+
+```go
+// net/http
+handler := tipsyabconfig.CacheMiddleware(func(r *http.Request) string {
+	return r.Header.Get("X-Trace-Id")
+})(mux)
+
+// gin：*gin.Context 的 Request 是字段不是方法，不能直接当 GinLikeContext 传，
+// 要在自己的代码里包一层（SDK 不依赖 gin，所以不自带）：
+type ginAdapter struct{ c *gin.Context }
+
+func (a ginAdapter) Request() *http.Request     { return a.c.Request }
+func (a ginAdapter) SetRequest(r *http.Request) { a.c.Request = r }
+func (a ginAdapter) Set(k string, v any)        { a.c.Set(k, v) }
+
+// trace id 存在 gin 的键值表里时，用闭包从 gc 取。
+engine.Use(func(gc *gin.Context) {
+	tipsyabconfig.GinCacheMiddleware(ginAdapter{gc}, func(*http.Request) string {
+		return gc.GetString("trace")
+	})
+	gc.Next()
+})
+
+// handler 里（gin 传 c.Request.Context()）
+abctx := client.AbtestContextFor(r.Context(), uid, attrs)
+shared := client.AbtestContextForUID(r.Context(), uid)
+```
+
+Python：
+
+```python
+from tipsy_ab_config.fastapi_middleware import AbtestContextCacheMiddleware
+
+app.add_middleware(
+    AbtestContextCacheMiddleware,
+    trace_id_func=lambda request: request.headers.get("X-Trace-Id"),  # 可省略；也可以是 async 函数
+)
+
+# handler 里
+ctx = client.abtest_context_for(uid, attrs)
+shared = client.abtest_context_for_uid(uid)
+```
+
+Java：
+
+```java
+server.createContext("/chat", HttpServerSupport.wrapCache(
+        exchange -> exchange.getRequestHeaders().getFirst("X-Trace-Id"),
+        exchange -> {
+            AbtestContextCache cache = AbtestContextHolder.getCache();
+            AbtestContext abctx = client.abtestContextFor(cache, uid, attrs);
+            AbtestContext shared = client.abtestContextForUid(cache, uid);
+            // ...
+        }));
+```
+
+规则：
+
+- **trace id 由调用方的函数给出**：函数为空，返回空串（Python `None`、Java `null`），或者 panic /
+  抛异常（记一条 WARN）时，由 SDK 生成 UUID，请求照常处理。这类中间件不读 `X-Trace-Id` /
+  `X-Request-Id`，要用请求头就在函数里自己读。Python 的 `trace_id_func(request)` 收到 Starlette
+  `Request`，返回值可等待时会被 `await`。Go 的这两个函数不属于某个 `Client`，WARN 记到
+  `slog.Default()`。
+- **Python 只对 HTTP 请求生效**：`AbtestContextCacheMiddleware` 对 WebSocket 等非 `http` 的 scope
+  直接放行，不装缓存。WebSocket 处理函数里要用缓存，就自己用
+  `with abtest_context_cache(trace_id=...)` 按消息或按任务装。
+- **请求上原先已有缓存**：Go、Python 沿用它（连同已有的上下文和 trace id，函数给的 trace id 不生效）；
+  Java `wrapCache` 每个请求新建缓存。
+- **请求结束后**：Python 复位 `ContextVar`（缓存是它装的才复位）；Java 在 `finally` 里
+  `AbtestContextHolder.clear()`。Go 的缓存随请求 ctx 存活。
+- **其余规则同上一节**：缓存建的上下文共用缓存的 trace id；Go 的实验请求不跟随请求取消；gin handler
+  里取缓存要传 `c.Request.Context()`；Java 的缓存绑定在处理线程上，fan-out 时显式传递。
 
 ### 原始实验结果
 

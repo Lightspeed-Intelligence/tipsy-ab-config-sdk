@@ -478,6 +478,51 @@ public final class TipsyAbConfigClient implements AutoCloseable {
         return cache.getOrCreate(this, experimentHashId, attrs);
     }
 
+    /**
+     * Returns an {@link AbtestContext} for {@code experimentHashId} from the
+     * request-scoped {@code cache} WITHOUT comparing attrs, for read sites that
+     * know the user but not the attrs other read sites of the request use:
+     *
+     * <ul>
+     *   <li>the cache already holds contexts this client created for
+     *       {@code experimentHashId} &rArr; returns the one created FIRST
+     *       (every call returns that same one), creating nothing and issuing no
+     *       RPC;</li>
+     *   <li>it holds none &rArr; gets or creates the context for
+     *       {@code (experimentHashId, empty attrs)}, exactly like
+     *       {@link #abtestContextFor(AbtestContextCache, String, Map)
+     *       abtestContextFor(cache, experimentHashId, null)}; later
+     *       {@code abtestContextFor} calls with empty attrs and later
+     *       {@code abtestContextForUid} calls return that same context.</li>
+     * </ul>
+     *
+     * <p><b>Applicability.</b> The returned context may carry the attrs of
+     * ANOTHER read site (whichever created the first context for this
+     * experimentHashId), or no attrs at all. Use this method only for experiments
+     * that do NOT admit users by attrs — experiments that group purely by
+     * experimentHashId ratio or by whitelist. For an experiment with attr-based
+     * admission the result depends on which read site ran first; use
+     * {@code abtestContextFor} with the right attrs there.
+     *
+     * <p>Contexts are bound to this client: a context another client created in
+     * the same cache is never returned. {@code ""} / {@code "0"} keep the
+     * no-identity short-circuit (no RPC).
+     *
+     * <p>{@code cache == null} &rArr; a fresh context with empty attrs on every
+     * call, identical to {@link #newAbtestContext(String, Map)
+     * newAbtestContext(experimentHashId, null)}.
+     *
+     * @param cache            the request-scoped cache (may be {@code null})
+     * @param experimentHashId the bucketing identifier ({@code null} &rArr; {@code ""})
+     * @return the first-created, cached or newly created context (never {@code null})
+     */
+    public AbtestContext abtestContextForUid(AbtestContextCache cache, String experimentHashId) {
+        if (cache == null) {
+            return newAbtestContextInternal(experimentHashId, null, "");
+        }
+        return cache.getOrCreateForUid(this, experimentHashId);
+    }
+
     AbtestContext newAbtestContextInternal(
             String experimentHashId, Map<String, Object> attrs, String traceId) {
         // trace_id: empty ⇒ generate locally so SDK-side and server-side log

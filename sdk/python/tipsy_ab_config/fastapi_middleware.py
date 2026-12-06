@@ -41,10 +41,25 @@ Each request also gets an ``AbtestContextCache`` (``abtest_context_cache``)
 with that trace_id, so handlers can call ``sdk.abtest_context_for(uid, attrs)``:
 the provider's ``(uid, attrs)`` returns the very ctx the middleware stashed,
 other attrs get their own ctx with the same trace_id.
+
+To install ONLY that cache (no user provider, no AbtestContext, no prefetch),
+use :class:`AbtestContextCacheMiddleware`; the trace_id comes from the
+caller's ``trace_id_func``::
+
+    from tipsy_ab_config.fastapi_middleware import AbtestContextCacheMiddleware
+
+    app.add_middleware(
+        AbtestContextCacheMiddleware,
+        trace_id_func=lambda request: request.headers.get("X-Trace-Id"),
+    )
+
+Handlers then get their ctx with ``sdk.abtest_context_for(uid, attrs)`` or
+``sdk.abtest_context_for_uid(uid)``.
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import uuid
 from typing import (
@@ -184,3 +199,69 @@ class AbtestMiddleware:
                 await self.app(scope, receive, send)
             finally:
                 abtest_ctx_var.reset(token)
+
+
+class AbtestContextCacheMiddleware:
+    """ASGI middleware that installs only the request-scoped cache.
+
+    The middleware:
+
+    1. resolves the request's ``trace_id`` by calling ``trace_id_func(request)``
+       (a Starlette ``Request``); the function may be sync or async — an
+       awaitable return value is awaited. With no function, a ``None`` / ``""``
+       return, or a function that raises (logged at WARNING), the SDK
+       generates a UUID v4 instead; the request is never rejected over it;
+    2. installs an :class:`AbtestContextCache` with that ``trace_id`` via
+       :func:`abtest_context_cache` (a cache already installed on the current
+       context is reused as is, together with its own trace_id);
+    3. calls downstream;
+    4. removes the cache again if step 2 installed it.
+
+    Unlike :class:`AbtestMiddleware` it calls no user provider, creates no
+    AbtestContext, leaves :data:`abtest_ctx_var` untouched and never
+    prefetches, so it issues no RPC. Handlers get their ctx from the cache
+    with :meth:`Client.abtest_context_for` or
+    :meth:`Client.abtest_context_for_uid`; both carry the cache's trace_id.
+
+    It acts on HTTP requests only: other scopes (websocket, lifespan) pass
+    through without a cache. A WebSocket handler that wants one installs it
+    itself, per message or per task, with ``with abtest_context_cache(...)``.
+    """
+
+    def __init__(
+        self,
+        app,
+        trace_id_func: Optional[Callable[[Any], Any]] = None,
+    ) -> None:
+        self.app = app
+        self.trace_id_func = trace_id_func
+
+    async def _resolve_trace_id(self, scope, receive) -> Optional[str]:
+        """Return the caller's trace_id, or ``None`` to let the cache generate
+        one (``abtest_context_cache`` maps None / "" to a fresh UUID v4)."""
+        if self.trace_id_func is None:
+            return None
+
+        from starlette.requests import Request  # local to keep starlette optional at import time
+
+        try:
+            trace_id = self.trace_id_func(Request(scope, receive=receive))
+            if inspect.isawaitable(trace_id):
+                trace_id = await trace_id
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "tipsy_ab_config: trace_id_func raised; generating a trace id",
+                exc_info=True,
+            )
+            return None
+        return trace_id
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            # Pass-through for lifespan / websocket without installing a cache.
+            await self.app(scope, receive, send)
+            return
+
+        trace_id = await self._resolve_trace_id(scope, receive)
+        with abtest_context_cache(trace_id=trace_id):
+            await self.app(scope, receive, send)

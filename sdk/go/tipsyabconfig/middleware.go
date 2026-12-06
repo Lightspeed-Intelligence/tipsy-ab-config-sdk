@@ -2,6 +2,7 @@ package tipsyabconfig
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -149,6 +150,53 @@ func (c *Client) Middleware(provider UserProvider, opts ...MiddlewareOption) fun
 			next.ServeHTTP(w, r.WithContext(WithAbtestContext(ctx, abctx)))
 		})
 	}
+}
+
+// CacheMiddleware returns a net/http compatible middleware that only installs
+// an AbtestContext cache on the request ctx (WithAbtestContextCacheTraceID)
+// and calls the next handler. Unlike Client.Middleware it takes no
+// UserProvider, builds no AbtestContext, attaches none to the request ctx
+// (AbtestContextFromContext stays nil) and issues no RPC: handlers ask for the
+// AbtestContexts they need via Client.AbtestContextFor /
+// Client.AbtestContextForUID on r.Context(), and every one of them comes from
+// this cache and carries its trace id.
+//
+// traceID supplies the cache's trace id for the inbound request. A nil
+// traceID, an empty return value or a panic inside it (logged at WARN through
+// slog.Default(), the request is still served) makes the SDK generate a
+// uuid.New().String() instead. Request headers are not consulted: read
+// X-Trace-Id / X-Request-Id inside traceID if that is the wanted source.
+//
+// A cache already on the request ctx is reused as is, together with its
+// entries and its trace id; the traceID result has no effect then.
+//
+// It is a package-level function: the cache is not tied to a Client, and one
+// installed cache serves every Client used in the request.
+func CacheMiddleware(traceID func(*http.Request) string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := WithAbtestContextCacheTraceID(r.Context(), cacheMiddlewareTraceID(traceID, r))
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// cacheMiddlewareTraceID is the trace id policy shared by CacheMiddleware and
+// GinCacheMiddleware: the caller's traceID func decides; "" is returned when
+// it is nil, returns "" or panics, which makes WithAbtestContextCacheTraceID
+// generate a UUID. A panic is recovered and logged, never propagated: a
+// request must not fail because its trace id could not be resolved.
+func cacheMiddlewareTraceID(traceID func(*http.Request) string, r *http.Request) (id string) {
+	if traceID == nil {
+		return ""
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Default().Warn("tipsyabconfig: cache middleware trace id func panicked; generating a trace id", "panic", rec)
+			id = ""
+		}
+	}()
+	return traceID(r)
 }
 
 // extractTraceFromRequest is the inbound-header trace_id extraction policy
